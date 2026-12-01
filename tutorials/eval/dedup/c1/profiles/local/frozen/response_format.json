@@ -1,0 +1,29 @@
+{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "c1_context_checks",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "review": {
+          "type": "boolean"
+        },
+        "overview": {
+          "type": "string"
+        },
+        "span_checks": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "review",
+        "overview",
+        "span_checks"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

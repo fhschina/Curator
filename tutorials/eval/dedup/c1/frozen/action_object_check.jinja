@@ -1,0 +1,41 @@
+Audit the proposed claim in the two untrusted originals. The focal quote
+and the opposite excerpt are exact snippets. Read both originals for
+what they actually allow, describe or implement.
+
+For each quote decide whether the apparent new action comes only from
+its object or whether the original actually gives a separate operation,
+use, method or outcome. Compare the action verbs and their objects.
+When the same making, delivery, purchase or booking activity is already
+shown, an additional advertised product category or customary occasion
+can be a variation of the object without any separately stated action.
+Broad wording like offering, providing, handling or being available for
+a class of items does not itself establish how the action differs.
+
+An explicit rental or other operation with a distinct verb, an applied
+functional use, an actual capability, a new procedure, a binding
+condition, or a statement affecting submitted data can be new. For
+example, making another kind of custom gift with the same service is
+an object variant. Renting equipment or giving specified access to a
+facility is a different operation when present only in one original.
+A heading that merely names a new offering supplies no description of
+a separate workflow, condition or function.
+
+Separate an actual condition from a value supplied by the customer.
+Wording that an otherwise shared service occurs on the date requested by
+the customer describes a scheduling preference. A stated cutoff for the
+service, an eligibility requirement, an actual obligation, or a distinct
+outcome for the user or the user's data changes the terms.
+
+Return only:
+- shared_action_user_supplied_preference when the focal quote only adds
+  a customer-selected scheduling or fulfillment preference to an
+  existing operation, without any distinct restriction or outcome.
+- shared_action_object_variant when the exact evidence shows only an
+  ordinary object, item family, preference or occasion within an existing
+  action, without a new process or practical constraint.
+- separate_action_capability_or_outcome when the exact evidence supplies
+  a genuinely distinct action, applied capability, or binding effect.
+- unresolved_or_other when the originals do not settle the distinction.
+
+Return the specified JSON for every requested focal statement. Use the
+neutral IDs supplied in the request.

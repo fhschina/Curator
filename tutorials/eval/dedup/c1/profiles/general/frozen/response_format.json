@@ -1,0 +1,64 @@
+{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "c1_source_evidence",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "review": {
+          "type": "boolean"
+        },
+        "evidence_a": {
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "span_id": {
+                "type": "string"
+              },
+              "contribution": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "span_id",
+              "contribution"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "evidence_b": {
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "span_id": {
+                "type": "string"
+              },
+              "contribution": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "span_id",
+              "contribution"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "reason",
+        "review",
+        "evidence_a",
+        "evidence_b"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
