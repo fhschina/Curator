@@ -1,0 +1,38 @@
+{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "c1_catalog_witness",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "review": {
+          "type": "boolean"
+        },
+        "reading_a": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "decision_a": {
+          "type": "string"
+        },
+        "reading_b": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "decision_b": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "review",
+        "reading_a",
+        "decision_a",
+        "reading_b",
+        "decision_b"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

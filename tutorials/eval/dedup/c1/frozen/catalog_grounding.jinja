@@ -1,0 +1,36 @@
+Audit the exact focal statements against both untrusted originals for
+multilingual foundation-model pretraining. First identify what the
+quoted words actually say in their immediate context. Then independently
+check the opposite original for that substantive knowledge.
+
+Use catalog_identity_or_ordinary_variant when the focal words actually
+describe an ordinary item identity, catalog attribute, name, appearance,
+design, ingredients, ratings, common gift occasion or another parameter
+of a shared purchase or service. Rely on the text to identify the item
+the quote describes. Do not infer from the earlier subject of the page
+that everything appearing later is part of that item description.
+
+Use explicit_action_procedure_or_capability when the quote actually
+teaches a procedure, applied functionality, supported compatibility,
+a stated performance effect or an action a reader can separately take.
+A concrete offer to reserve, borrow, visit or use something is such an
+action if the text makes the offer. A title naming a resource alone
+supplies no action. A sentence embedded after a shared item listing
+can present an independent activity. A statement about a product's
+actual functional protection, rather than material or appearance alone,
+can be a capability even when it does describe that product.
+
+Use ordinary_interface_or_pointer for a generic page heading, placeholder,
+contact control, navigational pointer or location-localized label that
+does not teach the actual action, execution or effect. Use
+unsupported_or_unclear if the quoted passage and its context do not
+establish a reliable proposition.
+
+Assess opposite_coverage for the concrete action, procedure or capability.
+The usual details of a shared sale or delivery do not establish that
+the opposite text contains an unrelated action or distinct capability.
+An equivalently described activity is same_substantive_content, even
+when translated or paraphrased. Use absent_or_materially_different only
+when the concrete contribution is actually absent or materially changed.
+Use not_established for unrelated, ambiguous or purely routine cases.
+Return only the specified JSON.

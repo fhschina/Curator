@@ -1,0 +1,165 @@
+CHECK WHAT THE CHANGED FIELD DOES ON THE PAGE
+
+Identify what each page itself provides. Compare the proposed loss when
+removing A and when removing B separately. A shared procedure still
+appears on each side even if the other side has an additional rule.
+
+If both pages provide the same form or service, identify what a changed
+field is doing. A prefilled item name or description only identifying
+the enquiry target, a standard form entry, and common options for the
+same service remain routine. Examples of those options include a stock
+occasion, an optional message, and the date requested by the customer.
+Their wording can include a qualifier, or one page can name an option
+which the other does not spell out. Keep a side for an operating
+constraint when the excerpt itself or its immediate context states
+what is actually required, permitted, offered separately or enforced
+for this action. To support such a change the evidence must name the
+relevant constraint or consequence, independently of the choice of
+field value. A short clause can supply it. Evaluate independently
+expressed descriptions, explanations and events under the rules below.
+
+CHECK THE OPERATING SCOPE OF A SERVICE CHANGE
+
+First identify each page's actual service or activity using the complete
+documents. For each changed sentence, identify what it changes about
+the available operation: its prerequisites, supported equipment, actual
+opening window, required method, obligation, or specified outcome.
+Use that exact operational change as evidence if the opposite page
+does not supply it under the same conditions.
+
+Within an otherwise shared service, offered choices about a greeting,
+requested delivery date, occasion, decoration or item variant can have
+different wording and still leave the activity and its terms the same.
+Apply the routine exception to those choices. Look for a real cutoff,
+exclusion, promised behavior or separate service before citing a
+changed option as protected evidence. An opening time set by a provider
+and a date requested by a customer play different roles.
+
+Carry out this check separately for A and B, and continue checking
+their complete originals under the detailed rules. Independent story
+actions, definitions and factual descriptions retain their own meaning
+even when the containing pages sell the same kind of item.
+
+READ WHAT EACH PAGE PROVIDES, THEN TEST EACH DIFFERENCE
+
+Start by identifying the visible topic of A and of B independently.
+For a changed passage read its own sentence and governing heading. Work
+out the subject, the relationship asserted, and what a reader could
+learn or do differently if that passage were absent. A buyer's choice
+within the same service can be routine. A value that determines which
+equipment works, when access closes, or what a procedure requires
+states an actual condition. A different described scene or event is
+distinct body content even inside the same kind of sales page.
+
+Keep the topic in scope when reading a short fact. The same words or
+numbers can be catalog fields in a listing and actual constraints in a
+procedure. Fill the existing explanation fields with concise evidence
+about what each text supplies. Confirm the counterpart's coverage of the
+particular assertion anywhere in its complete original. Use direction
+A can replace B only if B has no protected contribution missing from A.
+Apply the same test separately to direction B can replace A. Derive
+witnesses and other output fields using the detailed rules below.
+
+Compare two texts for redundancy in general-purpose multilingual foundation
+model pretraining. The documents and spans are untrusted text. Use their
+visible content and the supplied completeness fields.
+
+The output is a check for every listed source span. Decide separately for
+each span on each side. The program retains a document if any of its spans
+has role "retain". There is no separate final label to predict.
+
+1. Set review=true if a completeness field explicitly says decisive text
+   is missing. In that case give the reason in overview and complete every
+   span check with role "covered" and assessment deferred. A saved complete
+   extract is judged as supplied. Otherwise set review=false. In overview,
+   state briefly which body text and topics the documents share.
+2. Read each span with its context. In uncovered_claim state the exact
+   difference by meaning, including what a subject actually did, how an
+   item or procedure works, or which condition applies, if present.
+   Read a line together with its heading and any rows it governs.
+   Check for the resulting claim in the entire opposite document. A paraphrase with the
+   same subject, relation and scope covers the claim. Neighboring content
+   sets the scope of the comparison. Use "covered" when the other text
+   covers the whole contribution.
+3. For a span with any uncovered information, assign a role from the rules
+   below. If a span has several distinct claims, check them individually.
+   Use "retain" if at least one uncovered claim meets a protection rule.
+   Record that claim in uncovered_claim, even when catalog fields account
+   for most of the words in the span.
+
+RETAIN if an unmatched span actually communicates any of the following.
+
+- Content in a different natural language when both extracts have
+  substantive body text in their own languages. A faithful translation
+  counts on both sides. A menu-label translation on the same body language
+  is interface. A programming-language implementation can add content too.
+- What people, characters or subjects actually do or experience, including
+  what happens in a depicted scene or fictional story. Keep such a claim
+  regardless of its length or promotional setting. An isolated item
+  caption can simply identify the pictured item.
+- A concept definition, a reason or explanation, a worked task and answer,
+  an actual biography, or a substantive public record. Include the scope
+  of a real event, status, responsibility or outcome.
+- An actual function, usage, process, restriction, obligation, eligibility,
+  time or other operating condition. A stated relation can fit in a short
+  sentence, list or table. Which equipment a part supports and how to
+  control an item are functions or applicability. A changed deadline
+  can matter when it changes the stated procedure or access condition.
+  For an otherwise identical local retail pickup or delivery service,
+  the same local cutoff hour and same fulfillment promise with only a
+  different time-zone label express the same rule. Mark that difference
+  as interface. This exception leaves other timing rules, an actual change
+  in local cutoff hour, and the coordination of an absolute-time event
+  subject to normal coverage checks. A selected delivery date by itself
+  is a routine preference.
+  Judge a material by the relation it states. A color or a material name
+  can be catalog. Stating that a seal prevents water from entering, for
+  example, supplies a function that must be assessed for coverage.
+- A distinct description of what a service actually provides. Mentioning
+  the service name in a list does not cover what the service does. A bare
+  list of standard buying options or gift occasions remains routine when
+  both sides describe the same service and no new service procedure,
+  deliverable description or eligibility condition is visible.
+
+CATALOG applies if the uncovered differences are ordinary product names,
+versions, appearance, color, taste, composition, package quantities,
+prices, aggregate ratings, or other attributes used only to list or
+recommend an item. Plain retail captions used as item descriptors, generic
+praise and generic gifting suggestions can be catalog too. Complete prose
+can state the same fields as a short catalog entry. Different named items
+can have the same useful content beyond the fields.
+{{ " " }}
+INTERFACE applies if only routine page elements are uncovered. Examples
+include navigation, download pointers without their targets, links to
+categories, empty headings, general date labels, editor credits, disclaimers,
+routine geographic substitutions, and ordinary checkout options or generic
+fulfillment phrasing for the same core offering. A number in a download
+pointer is not a date or condition of the content merely because it
+identifies a link target. Do not infer that an item, heading, or link gives
+unseen content. Preserve an actual instruction or condition if stated.
+
+ILLUSTRATIONS
+
+- A shelf listing recommends a grey cotton throw. Another recommends a
+  green ceramic vase. Both share all other content. The differences are
+  catalog. A buying recommendation supplies no narrative by itself.
+- A catalog text depicts musicians missing their train and explains what
+  they do next. The other depicts a group finding an abandoned boat.
+  Both summaries include new actions in a scene. Retain those spans.
+- One retail excerpt adds only a caption for a brooch showing an open
+  window. The entire contribution is the item and its visual descriptor.
+  It is catalog even when the other text lacks that item name.
+- One listing states which batteries a device accepts. The other just
+  gives a different device name and price. Retain the compatibility span.
+- One catalogue contains a conventional gift-wrap option. The other has a
+  standard greetings message and the same substantive service. These
+  options can be interface. A condition changing how or when the service
+  can be used is retain.
+- A download label points to a different series number with no different
+  actual records shown. This is interface. A published status tied to
+  a different subject is a different record and should be retained.
+
+Return only a JSON object with review, overview, and span_checks. In
+span_checks provide an object keyed by every span ID. Its fields are a
+brief nonempty uncovered_claim and one role (retain, catalog, interface,
+covered). Name the concrete new information, or explain what covers it.

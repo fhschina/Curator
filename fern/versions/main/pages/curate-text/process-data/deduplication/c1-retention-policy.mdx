@@ -1,0 +1,54 @@
+---
+title: "C1 retention evaluation"
+---
+
+C1 is an opt-in evaluator for deciding whether either of two extracted documents
+can replace the other for multilingual foundation-model pretraining. It reads
+both full texts with traceable excerpts, evaluates each replacement direction,
+and verifies proposed contributions against the original sources.
+
+C1 protects substantive body text, concrete capabilities, conditions, and
+explanations. Routine catalog fields, ordinary options within the same service,
+and localized labels can be ignored when the underlying content survives. A
+specific consent consequence or data-handling commitment can add information
+even when it appears in a short notice. The existing C0 and critic workflows
+continue to be available independently.
+
+## Run C1
+
+Use an existing evaluation environment with Jinja2, regex, and Requests.
+Start a compatible vLLM service with the frozen model alias
+`Qwen/Qwen3.8-27B-FP8`, JSON-schema structured output, and a context window
+sufficient for the full rendered requests.
+
+Supply UTF-8 JSON Lines with a unique string `pair_id` (or `review_id`) and the
+original `text_a` and `text_b`. IDs can contain letters, digits, dots,
+underscores, and hyphens, and must begin with a letter or digit. Use
+`document_a_completeness` and `document_b_completeness` beginning with
+`truncated` when the corresponding extraction is incomplete.
+
+```bash
+python -m tutorials.eval.dedup.c1 \
+  --input pairs.jsonl \
+  --endpoint http://localhost:8000/v1 \
+  --output output/dedup_eval/c1
+```
+
+The default runs both display orders with a matched seed. Use `--repeats 3`
+for three seeds per order. Decisions in `decisions.jsonl` use the original
+input orientation. `a_can_replace_b: "yes"` permits retaining A and removing B.
+Count an invalid judgment or absent decision as unresolved when comparing
+systems. Use the same pair IDs and replacement direction for both sides of a
+comparison.
+
+The run archives the rendered requests and each raw response with its evidence
+and validation results. Pass the same input, output, and repeat count with
+`--replay` to reconstruct archived decisions without model calls. The archive
+contains the supplied document text and should be stored accordingly.
+
+## Reading an evaluation
+
+The frozen C1 configuration passed the declared development regression,
+with policy boundary cases recorded separately. A comparison of judge outputs
+shows how often and where their decisions differ. A human-labeled independent
+evaluation is needed to estimate judging accuracy or unsafe removals.
