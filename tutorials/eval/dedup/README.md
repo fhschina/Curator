@@ -2,11 +2,11 @@
 
 Fuzzy deduplication groups near-duplicate documents and picks one "keeper" per group, removing the rest. This example checks whether those decisions were actually correct, by having an LLM judge look at the pairs of documents fuzzy dedup grouped together (and some it didn't) and render its own verdict on whether they're really duplicates. It doesn't change fuzzy dedup itself -- it's a way to audit and spot-check the decisions a completed fuzzy dedup run already made.
 
-This workflow has been tested at the 100 million document scale, and the judge config in `judge_config/` was tuned on 8xH100 nodes. The LLM judge is an automated opinion, not ground truth: treat disagreements between the judge and fuzzy dedup as things to look into, not proven errors.
+Treat disagreements between the LLM judge and fuzzy dedup as candidates for manual review.
 
 ## Pipeline
 
-The example is six standalone scripts, run in order. Each also has a full example invocation and flag reference in its own docstring.
+The content-retention workflow has six steps. The judge command runs steps 4 and 5 together.
 
 **1. `1_data_prep.py`** downloads and extracts a Common Crawl sample with jusText. This just gets you a realistic corpus to run fuzzy dedup against -- Common Crawl pages are full of real near-duplicate content (cookie notices, legal boilerplate, syndicated articles), which is exactly the kind of thing this eval is meant to check.
 
@@ -20,15 +20,13 @@ The example is six standalone scripts, run in order. Each also has a full exampl
 
 Run the script once per strategy you want to evaluate, each with its own `--output-path`. Every pair is labeled `expected_duplicate=true` (for `keeper_removed`/`all_pairwise`) or `false` (for `cross_group_sample`) -- this is fuzzy dedup's original decision, and step 6 later checks the judge's verdict against it.
 
-**4. `4_span_alignment.py`** is where the pairs get prepped for judging. The judge is only shown a limited amount of text per document (6000 characters, matching the judge's context window), and rather than hand it two long, mostly-identical blobs of text and hope it spots the difference, this step runs a text diff (`difflib`) between each pair and breaks the visible text into labeled spans: `SHARED` (text common to both), `A_ONLY` (only in document A), and `B_ONLY` (only in document B). That span breakdown -- not the raw text -- is what actually gets rendered into the judge's prompt, so the judge's job becomes "look at what's different" instead of "read two documents and find what's different." If a document had to be cut off to fit the 6000-character limit, the pair is flagged `truncated`, since a difference could be hiding in the part the judge never saw. Keep the judge's `max_model_len` in mind when tuning this: the rendered span packet (which repeats shared text and pads each difference with context), the system prompt, and `max_tokens` must all fit in it, and non-Latin or code-heavy text uses far more tokens per character. If the server rejects prompts as exceeding the context length, lower `--max-visible-chars` (and, if needed, `--span-context-chars`, `--max-span-chunk-chars`, or `--max-spans-per-kind`) and rerun this step.
+**4. Align spans and prepare evidence in [`content_retention/prepare_evidence.py`](content_retention/prepare_evidence.py).** From the original texts in step 3, this module selects a rubric, aligns changed lines, assigns citation IDs and character offsets, and prepares short quotes with passages from the opposite text. Step 5 calls this module for each display order.
 
-**5. `5_run_llm_judge.py`** is the actual evaluation step, and the main point of this example: it runs `LLMJudgeWorkflow` to have a locally-served LLM judge each pair against the rubric in `judge_config/fuzzy_pair_judge.yaml`. For each pair, the judge scores several rubric fields (e.g. `relation_type` -- is this pair `exact`, `near_surface`, `containment`, `version_related`, `unrelated`, etc. -- plus supporting fields like `material_difference` and `confidence_tier`) and returns its reasoning for each. `relation_type` is the main verdict step 6 evaluates. Before running this step, edit `judge_config/fuzzy_pair_judge.yaml`: set `models[0].model` to a local model path or HF repo id, and size `num_replicas`/`tensor_parallel_size` to the GPUs you have available. `LLMJudgeWorkflow` only supports locally-served models -- there's no hosted-inference-API backend.
+**5. Judge replacement with `5_run_llm_judge.py`.** The judge makes one initial judgment per display order and validates the cited evidence. It writes one `retention_decision` per pair, with `a_can_replace_b` and `b_can_replace_a` reconciled in the original A/B orientation. The `ab` and `ba` records retain the individual judgments and request hashes. Their `primary_evidence_json` values contain the parsed model evidence in that display order, audit notes, finish reason, and dataset name for follow-up review. Set the FP8 model path and serving resources in `judge_config/content_retention.yaml`, or pass `--endpoint` with a compatible service's base URL ending in `/v1`.
 
-**6. `6_analyze_results.py`** is where you actually find out how fuzzy dedup did. It takes the judge's `relation_type` verdicts and buckets them into duplicate / not_duplicate / unresolved, then compares that against each pair's `expected_duplicate` label from step 3 to compute a disagreement rate per pairing strategy -- e.g. what fraction of `keeper_removed` pairs the judge thinks *aren't* actually duplicates (candidate wrong removals). It writes every disagreeing pair to a JSONL file for manual review, since a disagreement is a signal to look at the pair yourself, not a confirmed fuzzy-dedup error.
+**6. `6_analyze_results.py`** compares the first-pass decision with the `expected_duplicate` label from step 3. For `keeper_removed` pairs, it checks whether keeping A covers B. It reports order disagreements and unresolved pairs separately and can write disagreements to JSONL for manual review.
 
-Before bucketing, this step also overrides the judge's `relation_type` in two cases where it's checkable independently of the judge's opinion, rather than trusting a wrong call: (1) if step 4's span packet is untruncated and `COMPLETE` with zero `A_ONLY`/`B_ONLY` spans, the visible text on both sides is objectively identical, so `relation_type` is forced to `exact` even if the judge said something else (e.g. `near_surface`); (2) if the judge returned `containment` for a pair that violates one of containment's own rubric preconditions (a content-profile mismatch between the two sides, both sides being `non_main_only`, or no verified shared basis), it's reclassified to `related_non_duplicate` instead, since an uncorrected wrong `containment` call would otherwise inflate the duplicate count. Both corrections are logged with a count, and corrected rows are flagged in the disagreements output (`relation_type_corrected` / `relation_type_containment_corrected`) so you can see exactly which ones were overridden.
-
-**Prerequisites:** step 1 needs network access to Common Crawl; steps 2-3 need the GPU stages (RAPIDS/cuGraph) that `FuzzyDeduplicationWorkflow` normally uses for MinHash/LSH/connected components; step 4 is CPU-only; step 5 needs GPU(s) to serve the judge model.
+**Prerequisites.** Step 1 needs network access to Common Crawl. Steps 2 and 3 need the GPU stages (RAPIDS/cuGraph) that `FuzzyDeduplicationWorkflow` uses for MinHash, LSH, and connected components. Step 5 needs GPUs to serve the judge model or an existing compatible endpoint.
 
 ## Quick start
 
@@ -56,16 +54,10 @@ python tutorials/eval/dedup/3_build_pair_dataset.py \
   --output-path output/dedup_eval/keeper_removed_pairs_raw \
   --pair-strategy keeper_removed
 
-# Step 4: add span-alignment evidence to each pair.
-python tutorials/eval/dedup/4_span_alignment.py \
-  --input-path output/dedup_eval/keeper_removed_pairs_raw \
-  --output-path output/dedup_eval/keeper_removed_pairs
-
-# Step 5: judge each pair. First edit judge_config/fuzzy_pair_judge.yaml --
-# set models[0].model to a local model path or HF repo id, and size
-# num_replicas/tensor_parallel_size to your GPUs.
+# Steps 4 and 5: prepare evidence and judge each pair.
+# Set the FP8 model path and GPU settings in judge_config/content_retention.yaml.
 python tutorials/eval/dedup/5_run_llm_judge.py \
-  --input-path output/dedup_eval/keeper_removed_pairs \
+  --input-path output/dedup_eval/keeper_removed_pairs_raw \
   --output-path output/dedup_eval/judged_pairs
 
 # Step 6: summarize the results, and write disagreeing pairs out for
@@ -77,10 +69,54 @@ python tutorials/eval/dedup/6_analyze_results.py \
 
 ## Files
 
+### Data and pair preparation
+
 - `1_data_prep.py` -- downloads and extracts a Common Crawl sample with jusText.
 - `2_run_fuzzy_dedup.py` -- runs `FuzzyDeduplicationWorkflow(perform_removal=False)`.
 - `3_build_pair_dataset.py` -- builds labeled document pairs from fuzzy dedup's groups and removal decisions, using the per-strategy code in `build_pairs/`.
-- `4_span_alignment.py` -- diffs each pair's visible text into `SHARED`/`A_ONLY`/`B_ONLY` spans for the judge.
-- `judge_config/fuzzy_pair_judge.yaml`, `judge_config/system.jinja`, `judge_config/pair.jinja` -- the LLM judge config for step 5, a semantic-retention rubric.
-- `5_run_llm_judge.py` -- runs `LLMJudgeWorkflow` over the span-aligned pairs using this example's judge config.
-- `6_analyze_results.py` -- buckets the judge's verdicts and reports disagreement rates against fuzzy dedup's decisions.
+
+### Tutorial entry points
+
+| File | Purpose |
+|---|---|
+| [`5_run_llm_judge.py`](5_run_llm_judge.py) | Runs the main judge on the original pairs and writes results using Curator. The legacy rubric is still available through its YAML configuration. |
+| [`6_analyze_results.py`](6_analyze_results.py) | Reads the new `retention_decision` column and reports disagreement with the original fuzzy-dedup decision. It also reads the legacy `relation_type` results. |
+| [`README.md`](README.md) | Describes the six-step flow, the combined Step 4 and 5 command, and the output used by Step 6 or later review. |
+
+### Content Retention Judge modules
+
+| File | Purpose |
+|---|---|
+| [`content_retention/__init__.py`](content_retention/__init__.py) | Declares the Python package loaded by the tutorial and its workers. |
+| [`content_retention/prepare_evidence.py`](content_retention/prepare_evidence.py) | Implements Step 4. Chooses a rubric from the original texts, aligns changed lines, and prepares citation IDs, character offsets, and counterpart excerpts. |
+| [`content_retention/engine.py`](content_retention/engine.py) | Renders prompts, builds the per-order requests, handles transport and retries, and decodes the first-pass reply. |
+| [`content_retention/evidence.py`](content_retention/evidence.py) | Restricts the response schema to this pair’s citation IDs, validates the citations and response fields, and maps the keep decision back to replacement directions. |
+| [`content_retention/stage.py`](content_retention/stage.py) | Runs A/B and B/A, reconciles the two orders, and writes the combined decision with both order-specific evidence records. |
+
+### Prompt templates
+
+| File | Purpose |
+|---|---|
+| [`content_retention/frozen/system.jinja`](content_retention/frozen/system.jinja) | System rubric for pairs with separate prose passages. |
+| [`content_retention/frozen/pair.jinja`](content_retention/frozen/pair.jinja) | Pair layout for that rubric, including aligned change groups. |
+| [`content_retention/frozen/shared_pair.jinja`](content_retention/frozen/shared_pair.jinja) | Shared pair layout for the catalog, general, and single-local-edit rubrics. |
+| [`content_retention/profiles/catalog/frozen/system.jinja`](content_retention/profiles/catalog/frozen/system.jinja) | Rubric for catalog fields and forms. |
+| [`content_retention/profiles/general/frozen/system.jinja`](content_retention/profiles/general/frozen/system.jinja) | General content-retention rubric. |
+| [`content_retention/profiles/local/frozen/system.jinja`](content_retention/profiles/local/frozen/system.jinja) | Rubric for a pair with a single local change. |
+
+### Response schemas and configuration
+
+| File | Purpose |
+|---|---|
+| [`content_retention/frozen/response_format.json`](content_retention/frozen/response_format.json) | Structured response schema for the separate-prose rubric. |
+| [`content_retention/profiles/catalog/frozen/response_format.json`](content_retention/profiles/catalog/frozen/response_format.json) | Structured response schema for the catalog/form rubric. |
+| [`content_retention/profiles/general/frozen/response_format.json`](content_retention/profiles/general/frozen/response_format.json) | Structured response schema for the general rubric. |
+| [`content_retention/profiles/local/frozen/response_format.json`](content_retention/profiles/local/frozen/response_format.json) | Structured response schema for the single-local-edit rubric. |
+| [`content_retention/frozen/inference.json`](content_retention/frozen/inference.json) | Model ID, decoding settings, and seed namespace used to build the reference requests. |
+| [`judge_config/content_retention.yaml`](judge_config/content_retention.yaml) | Model weights path and resources for the Curator model service. |
+
+## Legacy span-based workflow
+
+**Legacy step 4.** Run [`4_span_alignment.py`](4_span_alignment.py) on the step 3 pairs to reproduce the old main judge or supply input to the span-based critics. It adds `semantic_diff` and `truncated` for a configurable text window. The critics use the shared and unique span IDs, offsets, and completeness flags in that packet.
+
+Pass the output to `5_run_llm_judge.py --judge-config tutorials/eval/dedup/judge_config/fuzzy_pair_judge.yaml` to produce the `pair_semantic_judgment` scores expected by the coverage critic. Step 6 can still summarize those results using `relation_type` and the existing corrections for identical text and invalid containment.

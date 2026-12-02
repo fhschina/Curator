@@ -1,0 +1,14 @@
+{
+  "model": "Qwen/Qwen3.8-27B-FP8",
+  "parameters": {
+    "temperature": 0.2,
+    "top_p": 1.0,
+    "max_tokens": 6144,
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    }
+  },
+  "seed_namespace": "training-utility-regression24",
+  "matched_repeats": 3,
+  "concurrency": 8
+}

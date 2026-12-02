@@ -1,0 +1,25 @@
+content_retention: true
+models:
+  - model: /path/to/your/hf_cache/Qwen3.8-27B-FP8
+    served_model_name: Qwen/Qwen3.8-27B-FP8
+    dynamo_model:
+      num_replicas: 8
+      mode: aggregated
+      runtime_env:
+        config:
+          setup_timeout_seconds: 1800
+      engine_kwargs:
+        tensor_parallel_size: 1
+        dtype: auto
+        quantization: fp8
+        max_model_len: 131072
+        max_num_seqs: 64
+        gpu_memory_utilization: 0.92
+        enable_prefix_caching: true
+        reasoning_parser: qwen3
+        trust_remote_code: true
+dynamo_server:
+  subprocess_env:
+    DYN_SYSTEM_PORT: "0"
+inference_server:
+  health_check_timeout_s: 3600

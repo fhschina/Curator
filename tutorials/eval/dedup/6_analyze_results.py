@@ -13,12 +13,10 @@
 # limitations under the License.
 
 """
-Summarize the fuzzy-dedup-eval LLM judge output (step 6): bucket the judge's
-`relation_type` verdict into duplicate/not_duplicate/unresolved and compare
-it against what each pair's `pair_type` implied fuzzy dedup decided
+Summarize the fuzzy-dedup-eval LLM judge output (step 6): compare the first-pass
+replacement decision with what each pair's `pair_type` implied fuzzy dedup decided
 (`expected_duplicate`, written by 3_build_pair_dataset.py).
-
-This script is intended to evaluate identified duplicate candidates, not negative pairs.
+Saved results from the legacy judge are summarized by `relation_type`.
 
 Example:
     python tutorials/eval/dedup/6_analyze_results.py \
@@ -36,6 +34,7 @@ import pandas as pd
 from loguru import logger
 
 JUDGE_COLUMN = "pair_semantic_judgment"
+RETENTION_COLUMN = "retention_decision"
 SCORE_NAME = "relation_type"
 DUPLICATE_RELATIONS = {"exact", "canonical_exact", "near_surface", "containment"}
 NOT_DUPLICATE_RELATIONS = {"version_related", "related_non_duplicate", "unrelated"}
@@ -55,6 +54,7 @@ _DISAGREEMENT_COLUMNS = [
     "primary_risk_factor",
     "dominant_overlap_source",
     JUDGE_COLUMN,
+    RETENTION_COLUMN,
 ]
 
 
@@ -99,20 +99,39 @@ def _correct_invalid_containment_relation(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def annotate(df: pd.DataFrame) -> pd.DataFrame:
-    """Add `relation_type`, `verdict`, and `is_disagreement` columns to the raw judge output."""
+def _annotate_retention(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    decisions = df[RETENTION_COLUMN].map(lambda row: row if isinstance(row, dict) else {})
+    a = decisions.map(lambda row: row.get("a_can_replace_b"))
+    b = decisions.map(lambda row: row.get("b_can_replace_a"))
+    keeper_removed = df["pair_type"].eq("keeper_removed")
+    df["verdict"] = "unresolved"
+    df.loc[a.eq("order_inconsistent") | (~keeper_removed & b.eq("order_inconsistent")), "verdict"] = (
+        "order_inconsistent"
+    )
+    df.loc[a.eq("no") & (keeper_removed | b.eq("no")), "verdict"] = "not_duplicate"
+    df.loc[a.eq("yes") | (~keeper_removed & b.eq("yes")), "verdict"] = "duplicate"
+    # The legacy span window is independent of the completeness of the extracted text.
+    df["truncated"] = decisions.map(lambda row: row.get("source_truncated") is True)
+    return df
 
+
+def annotate(df: pd.DataFrame) -> pd.DataFrame:
+    """Add a verdict and disagreement flag to the raw judge output."""
+
+    if "pair_type" not in df.columns or "expected_duplicate" not in df.columns:
+        msg = "Expected Step 3 passthrough columns 'pair_type' and 'expected_duplicate' in judge output."
+        raise KeyError(msg)
+    df = _annotate_retention(df) if RETENTION_COLUMN in df.columns else _annotate_legacy(df)
+    duplicate_expected = df["expected_duplicate"].astype(bool)
+    df["is_disagreement"] = duplicate_expected != df["verdict"].eq("duplicate")
+    return df
+
+
+def _annotate_legacy(df: pd.DataFrame) -> pd.DataFrame:
     if JUDGE_COLUMN not in df.columns:
         msg = f"Expected judge output column {JUDGE_COLUMN!r} not found; columns present: {list(df.columns)}"
         raise KeyError(msg)
-    if "pair_type" not in df.columns or "expected_duplicate" not in df.columns:
-        msg = (
-            "Expected passthrough columns 'pair_type'/'expected_duplicate' not found in judge output. "
-            "These come from 3_build_pair_dataset.py's pairs part files and must survive into the judge's output "
-            "(Data Designer preserves original input columns alongside judge columns)."
-        )
-        raise KeyError(msg)
-
     df = df.copy()
     df["relation_type"] = df[JUDGE_COLUMN].map(lambda row: _extract_field(row, SCORE_NAME))
 
@@ -144,11 +163,6 @@ def annotate(df: pd.DataFrame) -> pd.DataFrame:
         )
     )
 
-    duplicate_expected = df["expected_duplicate"].astype(bool)
-    df["is_disagreement"] = (duplicate_expected & (df["verdict"] != "duplicate")) | (
-        ~duplicate_expected & (df["verdict"] == "duplicate")
-    )
-
     return df
 
 
@@ -160,12 +174,13 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
     pair where the judge never saw the full document isn't conclusive about the full documents.
     """
     rows = []
+    category, prefix = ("verdict", "decision") if RETENTION_COLUMN in df.columns else ("relation_type", "relation")
 
     for pair_type, group in df.groupby("pair_type"):
         total = len(group)
         num_truncated = int(group["truncated"].sum())
         conclusive = group[~group["truncated"]]
-        relation_counts = conclusive["relation_type"].value_counts().to_dict()
+        category_counts = conclusive[category].value_counts().to_dict()
         expected = bool(group["expected_duplicate"].iloc[0])
         disagreement_label = "judge_says_not_duplicate_rate" if expected else "judge_says_duplicate_rate"
         num_conclusive = len(conclusive)
@@ -175,7 +190,7 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
                 "num_pairs": total,
                 "num_truncated": num_truncated,
                 "expected_duplicate": expected,
-                **{f"relation_{k}": v for k, v in relation_counts.items()},
+                **{f"{prefix}_{k}": v for k, v in category_counts.items()},
                 disagreement_label: conclusive["is_disagreement"].sum() / num_conclusive
                 if num_conclusive
                 else float("nan"),
@@ -220,14 +235,16 @@ def main() -> None:
 
     df = annotate(df)
 
-    num_corrected = int(df["relation_type_corrected"].sum())
+    num_corrected = int(df["relation_type_corrected"].sum()) if "relation_type_corrected" in df else 0
     if num_corrected:
         logger.info(
             f"Deterministically corrected relation_type to 'exact' for {num_corrected}/{len(df)} pairs where "
             "the visible span packet showed identical text but the judge said otherwise."
         )
 
-    num_containment_corrected = int(df["relation_type_containment_corrected"].sum())
+    num_containment_corrected = (
+        int(df["relation_type_containment_corrected"].sum()) if "relation_type_containment_corrected" in df else 0
+    )
     if num_containment_corrected:
         logger.info(
             f"Deterministically corrected relation_type from 'containment' to 'related_non_duplicate' for "
