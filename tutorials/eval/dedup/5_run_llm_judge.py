@@ -15,7 +15,7 @@
 """
 Steps 4 and 5 of the fuzzy dedup evaluation: prepare evidence from the document
 pairs written by `3_build_pair_dataset.py`, then make and validate a first-pass
-judgment for both display orders. Point `models[0].model` in
+judgment for both display orders through DataDesignerStage. Point `models[0].model` in
 `judge_config/content_retention.yaml` to the FP8 model weights and size the
 server for your GPUs, or supply a compatible running service with `--endpoint`.
 For the legacy span-based rubric, pass the output of `4_span_alignment.py` and

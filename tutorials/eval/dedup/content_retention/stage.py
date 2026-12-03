@@ -6,40 +6,41 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from functools import partial
-from itertools import islice
 
-from nemo_curator.stages.base import ProcessingStage
+import data_designer.config as dd
+import pandas as pd
+from data_designer.engine.models.clients.errors import ProviderError
+from data_designer.engine.models.utils import ChatMessage
+
+from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
 from nemo_curator.tasks import DocumentBatch
 
-from .engine import INFERENCE, build_tasks, evaluate
+from .engine import INFERENCE, build_tasks, summarize_order
 
 DECISION_COLUMN = "retention_decision"
 DIRECTIONS = ("a_can_replace_b", "b_can_replace_a")
 _RESOLVED = {"yes", "no"}
 
 
-def _summarize_order(row: dict) -> dict:
-    return {
-        **{direction: row["effective_canonical"][direction] for direction in DIRECTIONS},
-        "valid": row["valid"],
-        "audit_errors": row["audit_errors"],
-        "source_profile": row["source_profile"],
-        "seed": row["seed"],
-        "request_sha256": row["request_sha256"],
-        # Use one stable writer type even when an order has no parsed evidence.
-        "primary_evidence_json": json.dumps(
-            {
-                "parsed": row["parsed"],
-                "finish_reason": row["finish_reason"],
-                "audit_notes": row["audit_notes"],
-                "dataset": row["dataset"],
-            },
-            ensure_ascii=False,
-        ),
-    }
+@dd.custom_column_generator(required_columns=["request_json"], model_aliases=["judge"])
+async def _infer_order(row: dict, generator_params: object, models: dict) -> dict:  # noqa: ARG001
+    """Pass this order's citation-bound schema and seed to the Data Designer model client."""
+    request = json.loads(row["request_json"])
+    try:
+        response = await models["judge"].acompletion(
+            messages=[ChatMessage(**message) for message in request["messages"]],
+            response_format=request["response_format"],
+            seed=request["seed"],
+        )
+        choice = response.choices[0]
+        answer = {"content": choice.message.content, "finish_reason": choice.finish_reason}
+    except ProviderError as exc:
+        reason = f"http_{exc.status_code}" if exc.status_code is not None else exc.kind.value
+        answer = {"error": "request_failure:" + reason}
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        answer = {"error": "invalid_response_envelope:" + str(exc)}
+    row["answer_json"] = json.dumps(answer, ensure_ascii=False)
+    return row
 
 
 def _reconcile(ab: str, ba: str) -> str:
@@ -57,13 +58,30 @@ def _combine_orders(ab: dict, ba: dict, *, source_truncated: bool) -> dict:
     }
 
 
-@dataclass
-class ContentRetentionStage(ProcessingStage[DocumentBatch, DocumentBatch]):
-    """Evaluate both text orders and keep one decision per original pair."""
+class ContentRetentionStage(DataDesignerStage):
+    """Run each display order through Data Designer and return one decision per input pair."""
 
-    endpoint: str
-    concurrency: int = INFERENCE["concurrency"]
-    name: str = "content_retention"
+    def __init__(self, endpoint: str, concurrency: int = INFERENCE["concurrency"]):
+        self.concurrency = concurrency
+        parameters = dict(INFERENCE["parameters"])
+        chat_template_kwargs = parameters.pop("chat_template_kwargs")
+        provider = dd.ModelProvider(name="content-retention", endpoint=endpoint.rstrip("/"), api_key="unused")
+        model = dd.ModelConfig(
+            alias="judge",
+            model=INFERENCE["model"],
+            provider=provider.name,
+            skip_health_check=True,
+            inference_parameters=dd.ChatCompletionInferenceParams(
+                **parameters,
+                extra_body={"chat_template_kwargs": chat_template_kwargs},
+                timeout=600,
+                max_parallel_requests=concurrency,
+            ),
+        )
+        builder = dd.DataDesignerConfigBuilder(model_configs=[model])
+        builder.add_column(dd.CustomColumnConfig(name="answer_json", generator_function=_infer_order))
+        super().__init__(config_builder=builder, model_providers=[provider])
+        self.name = "content_retention"
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["pair_id", "text_a", "text_b"]
@@ -73,22 +91,34 @@ class ContentRetentionStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         frame = batch.to_pandas()
-        records = frame.to_dict("records")
-        evaluate_order = partial(evaluate, endpoint=f"{self.endpoint.rstrip('/')}/chat/completions")
         decisions = []
-        # Limit how many fully rendered prompts are held in memory at a time.
-        with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
-            pending = iter(records)
-            while group := list(islice(pending, self.concurrency * 2)):
-                inputs = [self._prepare_pair(record) for record in group]
-                tasks = (task for item in inputs for task in build_tasks(item, batch.dataset_name, repeats=1))
-                results = pool.map(evaluate_order, tasks)
-                orders = zip(results, results, strict=True)
-                for item, (ab, ba) in zip(inputs, orders, strict=True):
-                    truncated = any(item[f"document_{side}_completeness"].startswith("truncated") for side in "ab")
-                    decisions.append(
-                        _combine_orders(_summarize_order(ab), _summarize_order(ba), source_truncated=truncated)
-                    )
+        # Bound memory for fully rendered requests, including the long source passages.
+        group_size = self.concurrency * 2
+        for start in range(0, len(frame), group_size):
+            records = frame.iloc[start : start + group_size].to_dict("records")
+            pairs = [self._prepare_pair(record) for record in records]
+            orders = [build_tasks(pair, batch.dataset_name, repeats=1) for pair in pairs]
+            requests = pd.DataFrame.from_records(
+                {
+                    "pair_row": pair_row,
+                    "task_id": task["task_id"],
+                    "request_json": json.dumps(task["request"], ensure_ascii=False),
+                }
+                for pair_row, pair_orders in enumerate(orders)
+                for task in pair_orders
+            )
+            judged = super().process(DocumentBatch(dataset_name=batch.dataset_name, data=requests)).to_pandas()
+            # A failed preview row may be absent. Join back to every submitted order.
+            key = ["pair_row", "task_id"]
+            answers = judged.set_index(key, verify_integrity=True)["answer_json"].dropna().map(json.loads).to_dict()
+            if not answers.keys() <= set(requests.set_index(key).index):
+                msg = "Data Designer returned an unknown content-retention order ID."
+                raise ValueError(msg)
+            for pair_row, (pair, (ab_task, ba_task)) in enumerate(zip(pairs, orders, strict=True)):
+                ab = summarize_order(ab_task, answers.get((pair_row, ab_task["task_id"])))
+                ba = summarize_order(ba_task, answers.get((pair_row, ba_task["task_id"])))
+                truncated = any(pair[f"document_{side}_completeness"].startswith("truncated") for side in "ab")
+                decisions.append(_combine_orders(ab, ba, source_truncated=truncated))
         return DocumentBatch(
             dataset_name=batch.dataset_name,
             data=frame.assign(**{DECISION_COLUMN: decisions}),

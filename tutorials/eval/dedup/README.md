@@ -22,7 +22,7 @@ Run the script once per strategy you want to evaluate, each with its own `--outp
 
 **4. Align spans and prepare evidence in [`content_retention/prepare_evidence.py`](content_retention/prepare_evidence.py).** From the original texts in step 3, this module selects a rubric, aligns changed lines, assigns citation IDs and character offsets, and prepares short quotes with passages from the opposite text. Step 5 calls this module for each display order.
 
-**5. Judge replacement with `5_run_llm_judge.py`.** The judge makes one initial judgment per display order and validates the cited evidence. It writes one `retention_decision` per pair, with `a_can_replace_b` and `b_can_replace_a` reconciled in the original A/B orientation. The `ab` and `ba` records retain the individual judgments and request hashes. Their `primary_evidence_json` values contain the parsed model evidence in that display order, audit notes, finish reason, and dataset name for follow-up review. Set the FP8 model path and serving resources in `judge_config/content_retention.yaml`, or pass `--endpoint` with a compatible service's base URL ending in `/v1`.
+**5. Judge replacement with `5_run_llm_judge.py`.** A Data Designer custom column calls the judge once per display order with that order’s citation IDs and seed. The stage validates each answer against its original text and marks a failed or missing order as `unresolved`, retaining the input pair. It writes one `retention_decision` per pair, with `a_can_replace_b` and `b_can_replace_a` reconciled in the original A/B orientation. The `ab` and `ba` records retain the individual judgments and hashes of the prepared requests. Their `primary_evidence_json` values contain the parsed model evidence in that display order, audit notes, finish reason, and dataset name for follow-up review. Set the FP8 model path and serving resources in `judge_config/content_retention.yaml`, or pass `--endpoint` with a compatible service's base URL ending in `/v1`.
 
 **6. `6_analyze_results.py`** compares the first-pass decision with the `expected_duplicate` label from step 3. For `keeper_removed` pairs, it checks whether keeping A covers B. It reports order disagreements and unresolved pairs separately and can write disagreements to JSONL for manual review.
 
@@ -89,9 +89,9 @@ python tutorials/eval/dedup/6_analyze_results.py \
 |---|---|
 | [`content_retention/__init__.py`](content_retention/__init__.py) | Declares the Python package loaded by the tutorial and its workers. |
 | [`content_retention/prepare_evidence.py`](content_retention/prepare_evidence.py) | Implements Step 4. Chooses a rubric from the original texts, aligns changed lines, and prepares citation IDs, character offsets, and counterpart excerpts. |
-| [`content_retention/engine.py`](content_retention/engine.py) | Renders prompts, builds the per-order requests, handles transport and retries, and decodes the first-pass reply. |
+| [`content_retention/engine.py`](content_retention/engine.py) | Renders prompts, builds each order’s citation-bound request, and audits the returned evidence. |
 | [`content_retention/evidence.py`](content_retention/evidence.py) | Restricts the response schema to this pair’s citation IDs, validates the citations and response fields, and maps the keep decision back to replacement directions. |
-| [`content_retention/stage.py`](content_retention/stage.py) | Runs A/B and B/A, reconciles the two orders, and writes the combined decision with both order-specific evidence records. |
+| [`content_retention/stage.py`](content_retention/stage.py) | Runs A/B and B/A through `DataDesignerStage`, reconciles the two orders, and writes the combined decision with both order-specific evidence records. |
 
 ### Prompt templates
 
