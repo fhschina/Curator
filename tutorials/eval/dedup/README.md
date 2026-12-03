@@ -67,6 +67,16 @@ python tutorials/eval/dedup/6_analyze_results.py \
   --disagreements-output output/dedup_eval/disagreements.jsonl
 ```
 
+Use the Step 5 Python command above when the driver and all Ray workers can read the tutorial at the same absolute path, as in a local checkout. Otherwise, submit Step 5 from the repository root with `--working-dir` so Ray distributes the tutorial code and templates to the workers. Set `RAY_API_SERVER_ADDRESS` to the running cluster's dashboard URL (for example, `http://ray-head:8265`). Use absolute paths on shared storage for the input, output, and optional checkpoint.
+
+```bash
+ray job submit --address "$RAY_API_SERVER_ADDRESS" --working-dir tutorials/eval/dedup -- \
+  python 5_run_llm_judge.py \
+    --input-path /shared/dedup_eval/keeper_removed_pairs_raw \
+    --output-path /shared/dedup_eval/judged_pairs \
+    --checkpoint-path /shared/dedup_eval/checkpoints/step5
+```
+
 ## Files
 
 ### Data and pair preparation

@@ -31,9 +31,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-import ray
 from content_retention.engine import INFERENCE
 from content_retention.stage import ContentRetentionStage
 
@@ -45,25 +43,7 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.text.io.reader import JsonlReader
 from nemo_curator.stages.text.io.writer import JsonlWriter, ParquetWriter
 
-if TYPE_CHECKING:
-    from nemo_curator.stages.base import ProcessingStage
-    from nemo_curator.tasks import Task
-
-_TUTORIAL_DIR = Path(__file__).resolve().parent
-_DEFAULT_JUDGE_CONFIG = _TUTORIAL_DIR / "judge_config" / "content_retention.yaml"
-
-
-class _ContentRetentionExecutor(RayDataExecutor):
-    def execute(self, stages: list[ProcessingStage], initial_tasks: list[Task] | None = None) -> list[Task]:
-        # Checkpoint startup uses a separate Ray session, so package the policy when execution starts.
-        with ray.init(
-            ignore_reinit_error=True,
-            runtime_env={
-                "py_modules": [str(_TUTORIAL_DIR / "content_retention")],
-                "env_vars": {"RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": ""},
-            },
-        ):
-            return super().execute(stages, initial_tasks)
+_DEFAULT_JUDGE_CONFIG = Path(__file__).resolve().parent / "judge_config" / "content_retention.yaml"
 
 
 def _parse_args() -> argparse.Namespace:
@@ -116,7 +96,7 @@ def _run_content_retention(args: argparse.Namespace, config: dict) -> None:
             name="dedup_content_retention",
             stages=[JsonlReader(file_paths=args.input_path), stage, writer(path=args.output_path)],
         )
-        pipeline.run(executor=_ContentRetentionExecutor(), checkpoint_path=args.checkpoint_path)
+        pipeline.run(executor=RayDataExecutor(), checkpoint_path=args.checkpoint_path)
     finally:
         if server is not None:
             server.stop()
