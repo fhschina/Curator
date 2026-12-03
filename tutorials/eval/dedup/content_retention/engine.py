@@ -17,7 +17,6 @@ from .evidence import audit_citations, bound_response_format, canonical, incompl
 from .prepare_evidence import prepare_evidence, profile_for
 
 ROOT = Path(__file__).resolve().parent
-INFERENCE = json.loads((ROOT / "frozen/inference.json").read_text())
 
 _PROFILE_DIRS = {
     "general": ROOT / "profiles/general",
@@ -75,7 +74,7 @@ def orient(item: dict, swapped: bool) -> dict:
     return result
 
 
-def build_tasks(item: dict, dataset: str, repeats: int) -> list[dict]:
+def build_tasks(item: dict, dataset: str, repeats: int, *, request_defaults: dict, seed_namespace: str) -> list[dict]:
     """Render both display orders while tying each pair of orders to the same seed."""
     rid = item["review_id"]
     profile = profile_for(item["text_a"], item["text_b"])
@@ -97,11 +96,10 @@ def build_tasks(item: dict, dataset: str, repeats: int) -> list[dict]:
                     for witness in fields[f"witnesses_{side}"]["properties"].values():
                         witness["enum"] = ["none"]
         for repeat in range(1, repeats + 1):
-            seed = int(sha(f"{INFERENCE['seed_namespace']}:{rid}:{repeat}")[:8], 16) % 2147483647
+            seed = int(sha(f"{seed_namespace}:{rid}:{repeat}")[:8], 16) % 2147483647
             request = {
-                "model": INFERENCE["model"],
+                **request_defaults,
                 "messages": [{"role": "system", "content": config.system}, {"role": "user", "content": prompt}],
-                **INFERENCE["parameters"],
                 "seed": seed,
                 "response_format": response_format,
             }

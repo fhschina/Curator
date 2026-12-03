@@ -32,7 +32,6 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from content_retention.engine import INFERENCE
 from content_retention.stage import ContentRetentionStage
 
 from nemo_curator.backends.ray_data import RayDataExecutor
@@ -79,18 +78,28 @@ def _parse_args() -> argparse.Namespace:
 
 def _run_content_retention(args: argparse.Namespace, config: dict) -> None:
     models = config["models"]
-    if len(models) != 1 or models[0].get("served_model_name") != INFERENCE["model"]:
-        msg = f"The content-retention policy requires one model served as {INFERENCE['model']}."
+    if len(models) != 1 or not models[0].get("served_model_name"):
+        msg = "The content-retention policy requires one model with a served_model_name."
         raise ValueError(msg)
+    model = models[0]
+    # Older judge configs specify only serving settings.
+    defaults = (
+        _load_yaml(_DEFAULT_JUDGE_CONFIG)
+        if "inference_parameters" not in model or "seed_namespace" not in config
+        else config
+    )
     server = None
     try:
         endpoint = args.endpoint
         if endpoint is None:
             server = _start_inference_server(config, models, config_path=Path(args.judge_config).resolve())
             endpoint = server.endpoint
-        stage = ContentRetentionStage(endpoint=endpoint).with_(
-            num_workers=models[0].get("dynamo_model", {}).get("num_replicas", 1)
-        )
+        stage = ContentRetentionStage(
+            endpoint=endpoint,
+            model_name=model["served_model_name"],
+            inference_parameters=model.get("inference_parameters", defaults["models"][0]["inference_parameters"]),
+            seed_namespace=config.get("seed_namespace", defaults["seed_namespace"]),
+        ).with_(num_workers=model.get("dynamo_model", {}).get("num_replicas", 1))
         writer = JsonlWriter if args.output_format == "jsonl" else ParquetWriter
         pipeline = Pipeline(
             name="dedup_content_retention",

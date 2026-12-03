@@ -15,7 +15,7 @@ from data_designer.engine.models.utils import ChatMessage
 from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
 from nemo_curator.tasks import DocumentBatch
 
-from .engine import INFERENCE, build_tasks, summarize_order
+from .engine import build_tasks, summarize_order
 
 DECISION_COLUMN = "retention_decision"
 DIRECTIONS = ("a_can_replace_b", "b_can_replace_a")
@@ -24,11 +24,13 @@ _RESOLVED = {"yes", "no"}
 
 @dd.custom_column_generator(required_columns=["request_json"], model_aliases=["judge"])
 async def _infer_order(row: dict, generator_params: object, models: dict) -> dict:  # noqa: ARG001
-    """Pass this order's citation-bound schema and seed to the Data Designer model client."""
+    """Submit the prepared sampling values, citation-bound schema, and seed for this order."""
     request = json.loads(row["request_json"])
     try:
         response = await models["judge"].acompletion(
             messages=[ChatMessage(**message) for message in request["messages"]],
+            temperature=request.get("temperature"),
+            top_p=request.get("top_p"),
             response_format=request["response_format"],
             seed=request["seed"],
         )
@@ -61,22 +63,22 @@ def _combine_orders(ab: dict, ba: dict, *, source_truncated: bool) -> dict:
 class ContentRetentionStage(DataDesignerStage):
     """Run each display order through Data Designer and return one decision per input pair."""
 
-    def __init__(self, endpoint: str, concurrency: int = INFERENCE["concurrency"]):
-        self.concurrency = concurrency
-        parameters = dict(INFERENCE["parameters"])
-        chat_template_kwargs = parameters.pop("chat_template_kwargs")
+    def __init__(self, endpoint: str, *, model_name: str, inference_parameters: dict, seed_namespace: str):
+        parameters = dd.ChatCompletionInferenceParams(**inference_parameters)
+        self.concurrency = parameters.max_parallel_requests
+        self.seed_namespace = seed_namespace
+        # Hash the same API body Data Designer sends, excluding the client-side timeout.
+        body = parameters.generate_kwargs
+        body.pop("timeout", None)
+        extra_body = body.pop("extra_body", {})
+        self.request_defaults = {"model": model_name, **body, **extra_body}
         provider = dd.ModelProvider(name="content-retention", endpoint=endpoint.rstrip("/"), api_key="unused")
         model = dd.ModelConfig(
             alias="judge",
-            model=INFERENCE["model"],
+            model=model_name,
             provider=provider.name,
             skip_health_check=True,
-            inference_parameters=dd.ChatCompletionInferenceParams(
-                **parameters,
-                extra_body={"chat_template_kwargs": chat_template_kwargs},
-                timeout=600,
-                max_parallel_requests=concurrency,
-            ),
+            inference_parameters=parameters,
         )
         builder = dd.DataDesignerConfigBuilder(model_configs=[model])
         builder.add_column(dd.CustomColumnConfig(name="answer_json", generator_function=_infer_order))
@@ -97,7 +99,16 @@ class ContentRetentionStage(DataDesignerStage):
         for start in range(0, len(frame), group_size):
             records = frame.iloc[start : start + group_size].to_dict("records")
             pairs = [self._prepare_pair(record) for record in records]
-            orders = [build_tasks(pair, batch.dataset_name, repeats=1) for pair in pairs]
+            orders = [
+                build_tasks(
+                    pair,
+                    batch.dataset_name,
+                    repeats=1,
+                    request_defaults=self.request_defaults,
+                    seed_namespace=self.seed_namespace,
+                )
+                for pair in pairs
+            ]
             requests = pd.DataFrame.from_records(
                 {
                     "pair_row": pair_row,

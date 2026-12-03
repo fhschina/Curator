@@ -122,8 +122,7 @@ ray job submit --address "$RAY_API_SERVER_ADDRESS" --working-dir tutorials/eval/
 | [`content_retention/profiles/catalog/frozen/response_format.json`](content_retention/profiles/catalog/frozen/response_format.json) | Structured response schema for the catalog/form rubric. |
 | [`content_retention/profiles/general/frozen/response_format.json`](content_retention/profiles/general/frozen/response_format.json) | Structured response schema for the general rubric. |
 | [`content_retention/profiles/local/frozen/response_format.json`](content_retention/profiles/local/frozen/response_format.json) | Structured response schema for the single-local-edit rubric. |
-| [`content_retention/frozen/inference.json`](content_retention/frozen/inference.json) | Model ID, decoding settings, and seed namespace used to build the reference requests. |
-| [`judge_config/content_retention.yaml`](judge_config/content_retention.yaml) | Model weights path and resources for the Curator model service. |
+| [`judge_config/content_retention.yaml`](judge_config/content_retention.yaml) | Model weights, serving resources, API model name, decoding settings, and the seed namespace shared by both display orders. |
 
 ## Legacy span-based workflow
 

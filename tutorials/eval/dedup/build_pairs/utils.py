@@ -67,7 +67,6 @@ def _pairs_table(
         "id_b": doc_b[CURATOR_DEDUP_ID_STR],
         "doc_id_a": doc_a["url"],
         "doc_id_b": doc_b["url"],
-        # 4_span_alignment.py adds semantic_diff/truncated from these before the judge sees them.
         "text_a": doc_a["text"],
         "text_b": doc_b["text"],
         "pair_id": pair_ids,

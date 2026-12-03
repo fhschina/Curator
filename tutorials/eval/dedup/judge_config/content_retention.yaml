@@ -1,7 +1,17 @@
 content_retention: true
+seed_namespace: training-utility-regression24
 models:
   - model: /path/to/your/hf_cache/Qwen3.8-27B-FP8
     served_model_name: Qwen/Qwen3.8-27B-FP8
+    inference_parameters:
+      temperature: 0.2
+      top_p: 1.0
+      max_tokens: 6144
+      extra_body:
+        chat_template_kwargs:
+          enable_thinking: false
+      timeout: 600
+      max_parallel_requests: 8
     dynamo_model:
       num_replicas: 8
       mode: aggregated
