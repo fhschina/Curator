@@ -6,17 +6,20 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import data_designer.config as dd
 import pandas as pd
 from data_designer.engine.models.clients.errors import ProviderError
 from data_designer.engine.models.utils import ChatMessage
 
+from nemo_curator.eval.llm_judge.workflow import build_config_builder
 from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
 from nemo_curator.tasks import DocumentBatch
 
 from .engine import build_tasks, summarize_order
 
+DEFAULT_JUDGE_CONFIG = Path(__file__).resolve().parents[1] / "judge_config" / "content_retention.yaml"
 DECISION_COLUMN = "retention_decision"
 DIRECTIONS = ("a_can_replace_b", "b_can_replace_a")
 _RESOLVED = {"yes", "no"}
@@ -63,26 +66,32 @@ def _combine_orders(ab: dict, ba: dict, *, source_truncated: bool) -> dict:
 class ContentRetentionStage(DataDesignerStage):
     """Run each display order through Data Designer and return one decision per input pair."""
 
-    def __init__(self, endpoint: str, *, model_name: str, inference_parameters: dict, seed_namespace: str):
-        parameters = dd.ChatCompletionInferenceParams(**inference_parameters)
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        model_name: str,
+        inference_parameters: dict,
+        seed_namespace: str,
+        judge_config: str | Path = DEFAULT_JUDGE_CONFIG,
+    ):
+        builder, providers = build_config_builder(
+            judge_config,
+            endpoint=endpoint.rstrip("/"),
+            models=[{"alias": "judge", "model": model_name, "inference_parameters": inference_parameters}],
+            judges=[],
+        )
+        model = builder.model_configs[0]
+        parameters = model.inference_parameters
         self.concurrency = parameters.max_parallel_requests
         self.seed_namespace = seed_namespace
         # Hash the same API body Data Designer sends, excluding the client-side timeout.
         body = parameters.generate_kwargs
         body.pop("timeout", None)
         extra_body = body.pop("extra_body", {})
-        self.request_defaults = {"model": model_name, **body, **extra_body}
-        provider = dd.ModelProvider(name="content-retention", endpoint=endpoint.rstrip("/"), api_key="unused")
-        model = dd.ModelConfig(
-            alias="judge",
-            model=model_name,
-            provider=provider.name,
-            skip_health_check=True,
-            inference_parameters=parameters,
-        )
-        builder = dd.DataDesignerConfigBuilder(model_configs=[model])
+        self.request_defaults = {"model": model.model, **body, **extra_body}
         builder.add_column(dd.CustomColumnConfig(name="answer_json", generator_function=_infer_order))
-        super().__init__(config_builder=builder, model_providers=[provider])
+        super().__init__(config_builder=builder, model_providers=providers)
         self.name = "content_retention"
 
     def inputs(self) -> tuple[list[str], list[str]]:

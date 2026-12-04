@@ -32,7 +32,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from content_retention.stage import ContentRetentionStage
+from content_retention.stage import DEFAULT_JUDGE_CONFIG, ContentRetentionStage
 
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.core.client import RayClient
@@ -41,8 +41,6 @@ from nemo_curator.eval.llm_judge.workflow import _load_yaml, _start_inference_se
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.text.io.reader import JsonlReader
 from nemo_curator.stages.text.io.writer import JsonlWriter, ParquetWriter
-
-_DEFAULT_JUDGE_CONFIG = Path(__file__).resolve().parent / "judge_config" / "content_retention.yaml"
 
 
 def _parse_args() -> argparse.Namespace:
@@ -56,7 +54,7 @@ def _parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--judge-config",
-        default=str(_DEFAULT_JUDGE_CONFIG),
+        default=str(DEFAULT_JUDGE_CONFIG),
         help="YAML configuration for the judge (default: judge_config/content_retention.yaml).",
     )
     parser.add_argument("--endpoint", help="Existing content-retention model service base URL, including /v1.")
@@ -84,7 +82,7 @@ def _run_content_retention(args: argparse.Namespace, config: dict) -> None:
     model = models[0]
     # Older judge configs specify only serving settings.
     defaults = (
-        _load_yaml(_DEFAULT_JUDGE_CONFIG)
+        _load_yaml(DEFAULT_JUDGE_CONFIG)
         if "inference_parameters" not in model or "seed_namespace" not in config
         else config
     )
@@ -96,6 +94,7 @@ def _run_content_retention(args: argparse.Namespace, config: dict) -> None:
             endpoint = server.endpoint
         stage = ContentRetentionStage(
             endpoint=endpoint,
+            judge_config=args.judge_config,
             model_name=model["served_model_name"],
             inference_parameters=model.get("inference_parameters", defaults["models"][0]["inference_parameters"]),
             seed_namespace=config.get("seed_namespace", defaults["seed_namespace"]),

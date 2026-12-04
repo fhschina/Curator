@@ -77,52 +77,11 @@ ray job submit --address "$RAY_API_SERVER_ADDRESS" --working-dir tutorials/eval/
     --checkpoint-path /shared/dedup_eval/checkpoints/step5
 ```
 
-## Files
+## Judge files
 
-### Data and pair preparation
-
-- `1_data_prep.py` -- downloads and extracts a Common Crawl sample with jusText.
-- `2_run_fuzzy_dedup.py` -- runs `FuzzyDeduplicationWorkflow(perform_removal=False)`.
-- `3_build_pair_dataset.py` -- builds labeled document pairs from fuzzy dedup's groups and removal decisions, using the per-strategy code in `build_pairs/`.
-
-### Tutorial entry points
-
-| File | Purpose |
-|---|---|
-| [`5_run_llm_judge.py`](5_run_llm_judge.py) | Runs the main judge on the original pairs and writes results using Curator. The legacy rubric is still available through its YAML configuration. |
-| [`6_analyze_results.py`](6_analyze_results.py) | Reads the new `retention_decision` column and reports disagreement with the original fuzzy-dedup decision. It also reads the legacy `relation_type` results. |
-| [`README.md`](README.md) | Describes the six-step flow, the combined Step 4 and 5 command, and the output used by Step 6 or later review. |
-
-### Content Retention Judge modules
-
-| File | Purpose |
-|---|---|
-| [`content_retention/__init__.py`](content_retention/__init__.py) | Declares the Python package loaded by the tutorial and its workers. |
-| [`content_retention/prepare_evidence.py`](content_retention/prepare_evidence.py) | Implements Step 4. Chooses a rubric from the original texts, aligns changed lines, and prepares citation IDs, character offsets, and counterpart excerpts. |
-| [`content_retention/engine.py`](content_retention/engine.py) | Renders prompts, builds each order’s citation-bound request, and audits the returned evidence. |
-| [`content_retention/evidence.py`](content_retention/evidence.py) | Restricts the response schema to this pair’s citation IDs, validates the citations and response fields, and maps the keep decision back to replacement directions. |
-| [`content_retention/stage.py`](content_retention/stage.py) | Runs A/B and B/A through `DataDesignerStage`, reconciles the two orders, and writes the combined decision with both order-specific evidence records. |
-
-### Prompt templates
-
-| File | Purpose |
-|---|---|
-| [`content_retention/frozen/system.jinja`](content_retention/frozen/system.jinja) | System rubric for pairs with separate prose passages. |
-| [`content_retention/frozen/pair.jinja`](content_retention/frozen/pair.jinja) | Pair layout for that rubric, including aligned change groups. |
-| [`content_retention/frozen/shared_pair.jinja`](content_retention/frozen/shared_pair.jinja) | Shared pair layout for the catalog, general, and single-local-edit rubrics. |
-| [`content_retention/profiles/catalog/frozen/system.jinja`](content_retention/profiles/catalog/frozen/system.jinja) | Rubric for catalog fields and forms. |
-| [`content_retention/profiles/general/frozen/system.jinja`](content_retention/profiles/general/frozen/system.jinja) | General content-retention rubric. |
-| [`content_retention/profiles/local/frozen/system.jinja`](content_retention/profiles/local/frozen/system.jinja) | Rubric for a pair with a single local change. |
-
-### Response schemas and configuration
-
-| File | Purpose |
-|---|---|
-| [`content_retention/frozen/response_format.json`](content_retention/frozen/response_format.json) | Structured response schema for the separate-prose rubric. |
-| [`content_retention/profiles/catalog/frozen/response_format.json`](content_retention/profiles/catalog/frozen/response_format.json) | Structured response schema for the catalog/form rubric. |
-| [`content_retention/profiles/general/frozen/response_format.json`](content_retention/profiles/general/frozen/response_format.json) | Structured response schema for the general rubric. |
-| [`content_retention/profiles/local/frozen/response_format.json`](content_retention/profiles/local/frozen/response_format.json) | Structured response schema for the single-local-edit rubric. |
-| [`judge_config/content_retention.yaml`](judge_config/content_retention.yaml) | Model weights, serving resources, API model name, decoding settings, and the seed namespace shared by both display orders. |
+- [Judge configuration](judge_config/content_retention.yaml) sets the model, serving resources, decoding parameters, and seed namespace.
+- [Evidence preparation](content_retention/prepare_evidence.py) assigns citation IDs to passages. The [request builder](content_retention/engine.py) renders each display order, and the [citation checks](content_retention/evidence.py) verify the returned evidence.
+- The [content-retention stage](content_retention/stage.py) runs both orders through Data Designer and combines their decisions.
 
 ## Legacy span-based workflow
 
