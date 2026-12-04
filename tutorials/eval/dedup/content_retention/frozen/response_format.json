@@ -1,0 +1,18 @@
+{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "c1_typed_witnesses",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "review": {"type": "boolean"},
+        "reading_a": {"type": "string", "minLength": 1, "maxLength": 240},
+        "witnesses_a": {"type": "object", "additionalProperties": false},
+        "reading_b": {"type": "string", "minLength": 1, "maxLength": 240},
+        "witnesses_b": {"type": "object", "additionalProperties": false}
+      },
+      "required": ["review", "reading_a", "witnesses_a", "reading_b", "witnesses_b"],
+      "additionalProperties": false
+    }
+  }
+}

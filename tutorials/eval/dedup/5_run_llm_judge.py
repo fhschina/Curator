@@ -13,17 +13,17 @@
 # limitations under the License.
 
 """
-Step 5 of the fuzzy-dedup-eval example: judge the span-aligned pairs produced by
-`4_span_alignment.py` with `LLMJudgeWorkflow`.
-
-This is a thin wrapper around `LLMJudgeWorkflow`.
-Edit `judge_config/fuzzy_pair_judge.yaml` first -- set `models[0].model` to a
-local model path or HF repo id, and size `num_replicas`/`tensor_parallel_size`
-to your GPUs (bundled default: 8 GPUs).
+Steps 4 and 5 of the fuzzy dedup evaluation: prepare evidence from the document
+pairs written by `3_build_pair_dataset.py`, then make and validate a first-pass
+judgment for both display orders through DataDesignerStage. Point `models[0].model` in
+`judge_config/content_retention.yaml` to the FP8 model weights and size the
+server for your GPUs, or supply a compatible running service with `--endpoint`.
+For the legacy span-based rubric, pass the output of `4_span_alignment.py` and
+select `judge_config/fuzzy_pair_judge.yaml`.
 
 Example:
     python tutorials/eval/dedup/5_run_llm_judge.py \
-        --input-path output/dedup_eval/keeper_removed_pairs \
+        --input-path output/dedup_eval/keeper_removed_pairs_raw \
         --output-path output/dedup_eval/judged_pairs
 """
 
@@ -32,10 +32,15 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from content_retention.stage import DEFAULT_JUDGE_CONFIG, ContentRetentionStage
+
+from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.core.client import RayClient
 from nemo_curator.eval.llm_judge import LLMJudgeWorkflow
-
-_DEFAULT_JUDGE_CONFIG = Path(__file__).resolve().parent / "judge_config" / "fuzzy_pair_judge.yaml"
+from nemo_curator.eval.llm_judge.workflow import _load_yaml, _start_inference_server
+from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.text.io.reader import JsonlReader
+from nemo_curator.stages.text.io.writer import JsonlWriter, ParquetWriter
 
 
 def _parse_args() -> argparse.Namespace:
@@ -49,13 +54,14 @@ def _parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--judge-config",
-        default=str(_DEFAULT_JUDGE_CONFIG),
-        help="YAML file defining the model, Jinja templates, and rubric (default: judge_config/fuzzy_pair_judge.yaml).",
+        default=str(DEFAULT_JUDGE_CONFIG),
+        help="YAML configuration for the judge (default: judge_config/content_retention.yaml).",
     )
+    parser.add_argument("--endpoint", help="Existing content-retention model service base URL, including /v1.")
     parser.add_argument(
         "--input-path",
         required=True,
-        help="Directory of span-aligned pairs JSONL files written by 4_span_alignment.py.",
+        help="Directory of JSONL pairs from Step 3, or span-aligned pairs for the legacy rubric.",
     )
     parser.add_argument("--output-path", required=True, help="Directory for judged-pair output partitions.")
     parser.add_argument("--output-format", default="jsonl", choices=("jsonl", "parquet"))
@@ -68,22 +74,64 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _run_content_retention(args: argparse.Namespace, config: dict) -> None:
+    models = config["models"]
+    if len(models) != 1 or not models[0].get("served_model_name"):
+        msg = "The content-retention policy requires one model with a served_model_name."
+        raise ValueError(msg)
+    model = models[0]
+    # Older judge configs specify only serving settings.
+    defaults = (
+        _load_yaml(DEFAULT_JUDGE_CONFIG)
+        if "inference_parameters" not in model or "seed_namespace" not in config
+        else config
+    )
+    server = None
+    try:
+        endpoint = args.endpoint
+        if endpoint is None:
+            server = _start_inference_server(config, models, config_path=Path(args.judge_config).resolve())
+            endpoint = server.endpoint
+        stage = ContentRetentionStage(
+            endpoint=endpoint,
+            judge_config=args.judge_config,
+            model_name=model["served_model_name"],
+            inference_parameters=model.get("inference_parameters", defaults["models"][0]["inference_parameters"]),
+            seed_namespace=config.get("seed_namespace", defaults["seed_namespace"]),
+        ).with_(num_workers=model.get("dynamo_model", {}).get("num_replicas", 1))
+        writer = JsonlWriter if args.output_format == "jsonl" else ParquetWriter
+        pipeline = Pipeline(
+            name="dedup_content_retention",
+            stages=[JsonlReader(file_paths=args.input_path), stage, writer(path=args.output_path)],
+        )
+        pipeline.run(executor=RayDataExecutor(), checkpoint_path=args.checkpoint_path)
+    finally:
+        if server is not None:
+            server.stop()
+
+
 def main() -> None:
     args = _parse_args()
-
-    workflow = LLMJudgeWorkflow(
-        judge_config=args.judge_config,
-        input_path=args.input_path,
-        output_path=args.output_path,
-        input_format="jsonl",
-        output_format=args.output_format,
-        checkpoint_path=args.checkpoint_path,
-    )
+    config = _load_yaml(Path(args.judge_config))
+    use_content_retention = config.get("content_retention", False)
+    if args.endpoint and not use_content_retention:
+        msg = "--endpoint requires a content-retention judge configuration."
+        raise ValueError(msg)
 
     ray_client = RayClient(ray_temp_dir=args.ray_temp_dir)
     ray_client.start()
     try:
-        workflow.run()
+        if use_content_retention:
+            _run_content_retention(args, config)
+        else:
+            LLMJudgeWorkflow(
+                judge_config=args.judge_config,
+                input_path=args.input_path,
+                output_path=args.output_path,
+                input_format="jsonl",
+                output_format=args.output_format,
+                checkpoint_path=args.checkpoint_path,
+            ).run()
     finally:
         ray_client.stop()
 
