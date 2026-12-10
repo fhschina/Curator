@@ -1,4 +1,4 @@
-# Set model to the local weights or Hugging Face identifier used by the server.
+seed_namespace: training-utility-regression24
 models:
   - alias: judge
     model: /path/to/your/hf_cache/Qwen3.8-27B-FP8
@@ -10,7 +10,6 @@ models:
       extra_body:
         chat_template_kwargs:
           enable_thinking: false
-        seed: 42
       timeout: 600
       max_parallel_requests: 8
     dynamo_model:
@@ -29,36 +28,37 @@ models:
         enable_prefix_caching: true
         reasoning_parser: qwen3
         trust_remote_code: true
+dynamo_server:
+  subprocess_env:
+    DYN_SYSTEM_PORT: "0"
+inference_server:
+  health_check_timeout_s: 3600
+excerpt_guide: |
+
+  Cross-check these short original excerpts against their retrieved opposite
+  passages and both full documents. Retrieval uses surface wording. A nearby
+  quote can show a contrast, and a missing quote does not establish a loss.
+  Read the original heading and identify the operation or rule the value
+  actually controls. Compare the relevant subject, constraint and outcome.
+
+  A part's package dimensions are ordinary catalog fields; an explicit
+  size requirement on a port can change which equipment connects. For the
+  same offered service, an optional message, occasion category or date
+  chosen by the customer is an ordinary choice. An actual opening window,
+  effective cutoff or binding prerequisite changes when or how the service
+  is available. Infer no restriction from a title or generic form control.
+  Use the original parent span ID if citing an excerpt. Continue evaluating
+  the full originals separately for independent substantive prose.
 retention_judge: judgment
+rubric: auto
+system_prompt_path: system.jinja
+prompt_path: pair.jinja
+response_format_path: response_formats.json
+# Limit the full document pairs held in each Data Designer preview batch.
+pairs_per_batch: 16
 execution:
   stages:
     - name: retention
-      num_workers: 4
-      judges:
-        - name: judgment
-          model_alias: judge
-          system_prompt_path: system.jinja
-          prompt_path: pair.jinja
-          scores:
-            - name: added_content_a
-              description: What would be lost if document A were removed? For a protected score, format the reasoning
-                string as '[ID] concrete contribution', substituting a real displayed A passage ID. For covered, routine,
-                or review, give a short explanation.
-              options: &retention_scores
-                covered: The opposite document supplies all useful content on this side.
-                routine: All uncovered differences are ordinary listing, form, interface or other routine fields.
-                fact_or_passage: This side adds an uncovered fact, record, explanation or independently informative prose.
-                condition_or_method: This side adds an uncovered rule, condition, capability, procedure or executable
-                  behavior.
-                language: This side contributes distinct substantive body language or a different implementation.
-                review: Decisive evidence is missing or ambiguous.
-            - name: added_content_b
-              description: What would be lost if document B were removed? For a protected score, format the reasoning
-                string as '[ID] concrete contribution', substituting a real displayed B passage ID. For covered, routine,
-                or review, give a short explanation.
-              options: *retention_scores
-dynamo_server:
-  subprocess_env:
-    DYN_SYSTEM_PORT: '0'
-inference_server:
-  health_check_timeout_s: 3600
+      num_workers: 8
+      # The tutorial adds the rubric-specific request column to this stage.
+      judges: []

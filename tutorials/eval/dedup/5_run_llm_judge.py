@@ -12,13 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Judge both display orders of each Step 3 pair with Curator's native score-based LLM judge."""
+"""Judge both display orders of each Step 3 pair with the selected Curator retention rubric."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
+from content_retention.routed import CombineRoutedOrders, PrepareRoutedOrders, judge_column, load_rubrics
 from retention import CombineOrders, PrepareOrders
 
 from nemo_curator.backends.ray_data import RayDataExecutor
@@ -84,19 +85,43 @@ def main() -> None:
                     workflow.config, workflow.config["models"], config_path=workflow.config_path
                 )
                 endpoint = server.endpoint
+            judge_stages = workflow._build_judge_stages(endpoint=endpoint)
+            if retention_judge is not None and "rubric" in workflow.config:
+                config = workflow.config
+                directory = workflow.config_path.parent
+                if len(judge_stages) != 1:
+                    msg = "Routed retention requires one execution stage."
+                    raise ValueError(msg)
+                if guide_path := config.get("excerpt_guide_path"):
+                    guide = (directory / guide_path).read_text(encoding="utf-8")
+                else:
+                    guide = config["excerpt_guide"]
+                prepare = PrepareRoutedOrders(
+                    rubrics=load_rubrics(config, directory),
+                    rubric=config["rubric"],
+                    excerpt_guide=guide,
+                    seed_namespace=config["seed_namespace"],
+                    seed_round=config.get("seed_round", 1),
+                    pairs_per_batch=config.get("pairs_per_batch", 16),
+                )
+                judge_stages[0][1].add_column(judge_column(retention_judge, config["models"][0]["alias"]))
+                combine = CombineRoutedOrders(judgment_column=retention_judge)
+            elif retention_judge is not None:
+                prepare = PrepareOrders()
+                combine = CombineOrders(judgment_column=retention_judge)
             pipeline = build_pipeline(
                 input_path=workflow.input_path,
                 input_format=workflow.input_format,
                 output_path=workflow.output_path,
                 output_format=workflow.output_format,
-                judge_stages=workflow._build_judge_stages(endpoint=endpoint),
+                judge_stages=judge_stages,
                 language_filter_stage=None,
                 files_per_partition=workflow.files_per_partition,
             )
             if retention_judge is not None:
                 # The native pipeline starts with a reader and ends with a writer.
-                pipeline.stages.insert(1, PrepareOrders())
-                pipeline.stages.insert(-1, CombineOrders(judgment_column=retention_judge))
+                pipeline.stages.insert(1, prepare)
+                pipeline.stages.insert(-1, combine)
             pipeline.run(executor=RayDataExecutor(), checkpoint_path=args.checkpoint_path)
         finally:
             if server is not None:

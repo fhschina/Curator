@@ -92,6 +92,27 @@ class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["order_row_id", "text_a", "text_b", "completeness_a", "completeness_b", "citation_text"]
 
+    def prepare_pair(self, row: dict, _dataset: str) -> tuple[list[dict], list, bool]:
+        documents = [_document(row, side) for side in "ab"]
+        passages = [_passages(documents[i][0], documents[1 - i][0]) for i in range(2)]
+        orders = []
+        for a, b in ((0, 1), (1, 0)):
+            citations = [
+                f"[{side}{n}] {quote}"
+                for side, index in (("A", a), ("B", b))
+                for n, quote in enumerate(passages[index], start=1)
+            ]
+            orders.append(
+                {
+                    "text_a": documents[a][0],
+                    "text_b": documents[b][0],
+                    "completeness_a": documents[a][1],
+                    "completeness_b": documents[b][1],
+                    "citation_text": "\n".join(citations) or "(no changed passages)",
+                }
+            )
+        return orders, passages, any(status.startswith("truncated") for _, status in documents)
+
     def process(self, batch: DocumentBatch) -> list[DocumentBatch]:
         source = batch.to_pandas()
         result = []
@@ -99,25 +120,10 @@ class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
             sources = []
             orders = []
             for row in source.iloc[start : start + self.pairs_per_batch].to_dict("records"):
-                documents = [_document(row, side) for side in "ab"]
-                passages = [_passages(documents[i][0], documents[1 - i][0]) for i in range(2)]
-                sources.append((row, passages, any(status.startswith("truncated") for _, status in documents)))
-                for a, b in ((0, 1), (1, 0)):
-                    citations = [
-                        f"[{side}{n}] {quote}"
-                        for side, index in (("A", a), ("B", b))
-                        for n, quote in enumerate(passages[index], start=1)
-                    ]
-                    orders.append(
-                        {
-                            "order_row_id": len(orders),
-                            "text_a": documents[a][0],
-                            "text_b": documents[b][0],
-                            "completeness_a": documents[a][1],
-                            "completeness_b": documents[b][1],
-                            "citation_text": "\n".join(citations) or "(no changed passages)",
-                        }
-                    )
+                displays, audit, truncated = self.prepare_pair(row, batch.dataset_name)
+                sources.append((row, audit, truncated))
+                for display in displays:
+                    orders.append({**display, "order_row_id": len(orders)})
             result.append(replace(batch, data=pd.DataFrame(orders), _metadata={**batch._metadata, _SOURCE: sources}))
         return result
 
@@ -186,6 +192,9 @@ class CombineOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["retention_decision"]
 
+    def audit_order(self, answer: dict | None, context: list, order: str) -> dict:
+        return _audit(answer, context, order)
+
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         metadata = batch._metadata.copy()
         sources = metadata.pop(_SOURCE)
@@ -199,9 +208,9 @@ class CombineOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
             msg = "Judge returned an unexpected display-order row ID."
             raise ValueError(msg)
         records = []
-        for i, (row, passages, truncated) in enumerate(sources):
-            ab = _audit(answers.get(2 * i), passages, "ab")
-            ba = _audit(answers.get(2 * i + 1), passages, "ba")
+        for i, (row, context, truncated) in enumerate(sources):
+            ab = self.audit_order(answers.get(2 * i), context, "ab")
+            ba = self.audit_order(answers.get(2 * i + 1), context, "ba")
             decision = {key: _reconcile(ab[key], ba[key]) for key in ("a_can_replace_b", "b_can_replace_a")}
             records.append(
                 {**row, "retention_decision": {**decision, "ab": ab, "ba": ba, "source_truncated": truncated}}
