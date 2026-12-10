@@ -12,28 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""
-Step 5 of the fuzzy-dedup-eval example: judge the span-aligned pairs produced by
-`4_span_alignment.py` with `LLMJudgeWorkflow`.
-
-This is a thin wrapper around `LLMJudgeWorkflow`.
-Edit `judge_config/fuzzy_pair_judge.yaml` first -- set `models[0].model` to a
-local model path or HF repo id, and size `num_replicas`/`tensor_parallel_size`
-to your GPUs (bundled default: 8 GPUs).
-
-Example:
-    python tutorials/eval/dedup/5_run_llm_judge.py \
-        --input-path output/dedup_eval/keeper_removed_pairs \
-        --output-path output/dedup_eval/judged_pairs
-"""
+"""Judge both display orders of each Step 3 pair with Curator's native score-based LLM judge."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
+from retention import CombineOrders, PrepareOrders
+
+from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.core.client import RayClient
-from nemo_curator.eval.llm_judge import LLMJudgeWorkflow
+from nemo_curator.eval.llm_judge.workflow import LLMJudgeWorkflow, _start_inference_server, build_pipeline
 
 _DEFAULT_JUDGE_CONFIG = Path(__file__).resolve().parent / "judge_config" / "fuzzy_pair_judge.yaml"
 
@@ -55,8 +45,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--input-path",
         required=True,
-        help="Directory of span-aligned pairs JSONL files written by 4_span_alignment.py.",
+        help="Directory of JSONL document pairs from Step 3 (raw or span-aligned).",
     )
+    parser.add_argument("--endpoint", help="Use an existing model endpoint, including /v1.")
     parser.add_argument("--output-path", required=True, help="Directory for judged-pair output partitions.")
     parser.add_argument("--output-format", default="jsonl", choices=("jsonl", "parquet"))
     parser.add_argument(
@@ -80,12 +71,36 @@ def main() -> None:
         checkpoint_path=args.checkpoint_path,
     )
 
-    ray_client = RayClient(ray_temp_dir=args.ray_temp_dir)
-    ray_client.start()
-    try:
-        workflow.run()
-    finally:
-        ray_client.stop()
+    retention_judge = workflow.config.get("retention_judge")
+    with RayClient(ray_temp_dir=args.ray_temp_dir):
+        if retention_judge is None and args.endpoint is None:
+            workflow.run()
+            return
+        server = None
+        try:
+            endpoint = args.endpoint
+            if endpoint is None:
+                server = _start_inference_server(
+                    workflow.config, workflow.config["models"], config_path=workflow.config_path
+                )
+                endpoint = server.endpoint
+            pipeline = build_pipeline(
+                input_path=workflow.input_path,
+                input_format=workflow.input_format,
+                output_path=workflow.output_path,
+                output_format=workflow.output_format,
+                judge_stages=workflow._build_judge_stages(endpoint=endpoint),
+                language_filter_stage=None,
+                files_per_partition=workflow.files_per_partition,
+            )
+            if retention_judge is not None:
+                # The native pipeline starts with a reader and ends with a writer.
+                pipeline.stages.insert(1, PrepareOrders())
+                pipeline.stages.insert(-1, CombineOrders(judgment_column=retention_judge))
+            pipeline.run(executor=RayDataExecutor(), checkpoint_path=args.checkpoint_path)
+        finally:
+            if server is not None:
+                server.stop()
 
 
 if __name__ == "__main__":
