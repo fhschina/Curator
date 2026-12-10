@@ -237,7 +237,7 @@ def test_build_pipeline_passes_data_designer_options_to_every_ndd_stage(monkeypa
     ndd_stages = [stage for stage in pipeline.stages if stage.name.startswith("ndd_")]
     assert len(ndd_stages) == 2
     for stage in ndd_stages:
-        assert stage.run_config is run_config
+        assert stage.run_config == run_config
         assert stage.keep_failed_rows is True
         assert stage.row_id_column == "pair_id"
 
@@ -293,6 +293,12 @@ def test_build_language_filter_stage_builds_score_filter(monkeypatch: pytest.Mon
     assert isinstance(stage.filter_obj[0], FakeFastTextLangId)
     assert stage.filter_obj[0].kwargs == {"model_path": "/path/to/model", "min_langid_score": 0.5, "lang": "en"}
     assert stage.text_field == ["raw_text"]
+
+
+def test_workflow_uses_existing_endpoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    captured, _ = _run_workflow_with_fakes(monkeypatch, tmp_path, workflow_kwargs={"endpoint": "http://external/v1/"})
+    assert captured["builder_endpoint"] == "http://external/v1"
+    assert "server_stopped" not in captured
 
 
 def test_workflow_run_builds_pipeline_and_returns_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -406,6 +412,7 @@ def _run_workflow_with_fakes(
             return output_tasks if output_tasks is not None else []
 
     def fake_builder(*args: object, **kwargs: object) -> tuple[str, list[str]]:  # noqa: ARG001
+        captured["builder_endpoint"] = kwargs["endpoint"]
         captured["builder_judges"].append([judge["name"] for judge in kwargs["judges"]])
         return "builder", ["provider"]
 
@@ -432,5 +439,5 @@ def _run_workflow_with_fakes(
     try:
         result = workflow.run()
     finally:
-        assert captured.get("server_stopped") is True
+        assert bool(captured.get("server_stopped")) == (workflow.endpoint is None)
     return captured, result
