@@ -35,6 +35,7 @@ from loguru import logger
 
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig, InferenceServer
+from nemo_curator.eval.llm_judge.row_request import row_request_judge
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.pipeline.workflow import WorkflowBase, WorkflowRunResult
 from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
@@ -80,7 +81,7 @@ def _place_filters(config: dict[str, object], stages: list[dict[str, object]]) -
 def _validate_filter_references(config: dict[str, object], stages: list[dict[str, object]]) -> None:
     """Ensure filters refer to a configured judge output column and rubric score."""
     judge_scores = {
-        str(judge["name"]): {str(score["name"]) for score in judge["scores"]}
+        str(judge["name"]): {str(score["name"]) for score in judge.get("scores", [])}
         for stage in stages
         for judge in stage["judges"]
     }
@@ -223,6 +224,13 @@ def build_config_builder(
     for judge in judges:
         judge_name = str(judge["name"])
         model_alias = str(judge.get("model_alias", models[0]["alias"]))
+        if "request_column" in judge:
+            unsupported = judge.keys() - {"name", "model_alias", "request_column"}
+            if unsupported:
+                msg = f"Row-request judge {judge_name!r} has unsupported settings: {sorted(unsupported)}."
+                raise ValueError(msg)
+            config_builder.add_column(row_request_judge(judge_name, model_alias, str(judge["request_column"])))
+            continue
         scores = [
             dd.Score(
                 name=str(score["name"]),
@@ -355,9 +363,11 @@ class LLMJudgeWorkflow(WorkflowBase):
     """
     End-to-end config-driven LLM judge workflow.
 
-    Loads a judge config YAML (models, Jinja prompt templates, score rubrics,
-    and ``execution.stages``), starts a Dynamo/vLLM inference server hosting
-    the configured judge models, then runs one Curator pipeline containing:
+    Reads models and judge stages from YAML. An ordinary score judge uses a
+    prompt template and rubric. A judge configured with ``request_column``
+    reads messages, response_format and seed from a JSON string in each row.
+    Uses the supplied OpenAI-compatible endpoint or starts a Dynamo/vLLM
+    server for the duration of one Curator pipeline containing:
     reader -> optional FastText language gate -> one NDD ``DataDesignerStage``
     (+ its filters) per judge stage -> writer. Caller-provided preprocessing
     stages run after the language gate and before all NDD stages; postprocessing
@@ -390,6 +400,9 @@ class LLMJudgeWorkflow(WorkflowBase):
 
     preprocessing_stages: list[ProcessingStage] = field(default_factory=list)
     postprocessing_stages: list[ProcessingStage] = field(default_factory=list)
+
+    # Use a running OpenAI-compatible service instead of starting Dynamo.
+    endpoint: str | None = None
 
     config_path: Path = field(init=False)
     config: dict[str, object] = field(init=False)
@@ -455,10 +468,13 @@ class LLMJudgeWorkflow(WorkflowBase):
         inference_server: InferenceServer | None = None
         start_time = time.time()
         try:
-            inference_server = _start_inference_server(
-                self.config, self.config["models"], config_path=self.config_path
-            )
-            judge_stages = self._build_judge_stages(endpoint=inference_server.endpoint)
+            endpoint = self.endpoint
+            if endpoint is None:
+                inference_server = _start_inference_server(
+                    self.config, self.config["models"], config_path=self.config_path
+                )
+                endpoint = inference_server.endpoint
+            judge_stages = self._build_judge_stages(endpoint=endpoint.rstrip("/"))
             pipeline = build_pipeline(
                 input_path=self.input_path,
                 input_format=self.input_format,
