@@ -14,7 +14,7 @@
 
 """
 Turn the outputs of `2_run_fuzzy_dedup.py` into a labeled JSONL dataset
-of raw document pairs for `5_run_llm_judge.py`.
+of raw document pairs for `4_run_llm_judge.py`.
 
 Example:
     python tutorials/eval/dedup/3_build_pair_dataset.py \
@@ -292,7 +292,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
 
     if not num_pairs:
         logger.warning("No pairs were constructed. Check --pair-strategy and that duplicate groups exist.")
-    logger.info(f"Wrote {num_pairs} '{args.pair_strategy}' raw pairs to {output_dir}. Run 5_run_llm_judge.py next.")
+    logger.info(f"Wrote {num_pairs} '{args.pair_strategy}' raw pairs to {output_dir}. Run 4_run_llm_judge.py next.")
 
 
 if __name__ == "__main__":

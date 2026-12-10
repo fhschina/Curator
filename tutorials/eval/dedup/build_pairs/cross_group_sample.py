@@ -118,5 +118,5 @@ def build_cross_group_sample_pairs(  # noqa: C901, PLR0913
 
     logger.info(
         f"Wrote {len(pairs)} 'cross_group_sample' raw pairs across {num_files} part file(s) to {output_dir}. "
-        "Run 5_run_llm_judge.py next."
+        "Run 4_run_llm_judge.py next."
     )

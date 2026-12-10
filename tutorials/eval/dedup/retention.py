@@ -16,13 +16,15 @@
 
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
 from nemo_curator.tasks import DocumentBatch
 
 if TYPE_CHECKING:
@@ -35,7 +37,7 @@ _PROTECTED = {"fact_or_passage", "condition_or_method", "language"}
 _MAX_GAP = 3
 _MAX_PASSAGE = 700
 _MIN_CHUNK = 350
-_SOURCE = "retention_source_pairs"
+_SOURCE = "source__"
 
 
 def _passages(text: str, other: str) -> list[str]:
@@ -71,7 +73,7 @@ def _split_passage(excerpt: str) -> Iterator[str]:
         yield excerpt[offset:]
 
 
-def _document(row: dict, side: str) -> tuple[str, str]:
+def document(row: dict, side: str) -> tuple[str, str]:
     text = row[f"text_{side}"]
     if not isinstance(text, str) or not text.strip():
         return "", "truncated or missing extraction"
@@ -81,7 +83,7 @@ def _document(row: dict, side: str) -> tuple[str, str]:
 
 @dataclass
 class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
-    """Keep the source occurrences with the batch so a missing judge row can be reported."""
+    """Expand each source occurrence into two identifiable judge rows with source columns."""
 
     pairs_per_batch: int = 12
     name = "prepare_retention_orders"
@@ -92,8 +94,8 @@ class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["order_row_id", "text_a", "text_b", "completeness_a", "completeness_b", "citation_text"]
 
-    def prepare_pair(self, row: dict, _dataset: str) -> tuple[list[dict], list, bool]:
-        documents = [_document(row, side) for side in "ab"]
+    def prepare_pair(self, row: dict, _dataset: str) -> tuple[list[dict], bool]:
+        documents = [document(row, side) for side in "ab"]
         passages = [_passages(documents[i][0], documents[1 - i][0]) for i in range(2)]
         orders = []
         for a, b in ((0, 1), (1, 0)):
@@ -109,22 +111,67 @@ class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
                     "completeness_a": documents[a][1],
                     "completeness_b": documents[b][1],
                     "citation_text": "\n".join(citations) or "(no changed passages)",
+                    "audit_passages": json.dumps(passages, ensure_ascii=False),
                 }
             )
-        return orders, passages, any(status.startswith("truncated") for _, status in documents)
+        return orders, any(status.startswith("truncated") for _, status in documents)
 
     def process(self, batch: DocumentBatch) -> list[DocumentBatch]:
         source = batch.to_pandas()
         result = []
         for start in range(0, len(source), self.pairs_per_batch):
-            sources = []
             orders = []
-            for row in source.iloc[start : start + self.pairs_per_batch].to_dict("records"):
-                displays, audit, truncated = self.prepare_pair(row, batch.dataset_name)
-                sources.append((row, audit, truncated))
-                for display in displays:
-                    orders.append({**display, "order_row_id": len(orders)})
-            result.append(replace(batch, data=pd.DataFrame(orders), _metadata={**batch._metadata, _SOURCE: sources}))
+            for index, row in enumerate(source.iloc[start : start + self.pairs_per_batch].to_dict("records"), start):
+                displays, truncated = self.prepare_pair(row, batch.dataset_name)
+                source_fields = {_SOURCE + key: value for key, value in row.items()}
+                for order, display in zip(("ab", "ba"), displays, strict=True):
+                    orders.append(
+                        {
+                            **source_fields,
+                            **display,
+                            "order_row_id": f"{batch.task_id}:{index:020d}:{order}",
+                            "source_truncated": truncated,
+                        }
+                    )
+            result.append(document_batch(batch, orders))
+        return result
+
+
+def document_batch(source: DocumentBatch, records: list[dict]) -> DocumentBatch:
+    return DocumentBatch(
+        dataset_name=source.dataset_name,
+        data=pd.DataFrame.from_records(records),
+        _metadata=source._metadata.copy(),
+        _stage_perf=list(source._stage_perf),
+    )
+
+
+class PairJudgeStage(DataDesignerStage):
+    """Join generated columns to their input display IDs when inference omits a row."""
+
+    @classmethod
+    def for_stage(cls, stage: ProcessingStage) -> ProcessingStage:
+        if not isinstance(stage, DataDesignerStage):
+            return stage
+        return cls(config_builder=stage.config_builder, model_providers=stage.model_providers).with_(
+            name=stage.name, runtime_env=stage.runtime_env, num_workers=stage.num_workers()
+        )
+
+    def process(self, batch: DocumentBatch) -> DocumentBatch:
+        result = super().process(batch)
+        source = batch.to_pandas().set_index("order_row_id", verify_integrity=True)
+        generated = result.to_pandas()
+        if generated.empty:
+            missing = {col.name: None for col in self.config_builder.get_column_configs() if col.name not in source}
+            result.data = source.assign(**missing).reset_index()
+            return result
+        generated = generated.set_index("order_row_id", verify_integrity=True)
+        if not generated.index.isin(source.index).all():
+            msg = "Judge returned display IDs outside its input batch"
+            raise ValueError(msg)
+        if len(generated) < len(source):
+            additions = generated.columns.difference(source.columns, sort=False)
+            result.data = source.join(generated[additions], how="left").reset_index()
         return result
 
 
@@ -192,27 +239,35 @@ class CombineOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["retention_decision"]
 
-    def audit_order(self, answer: dict | None, context: list, order: str) -> dict:
-        return _audit(answer, context, order)
+    def audit_order(self, row: dict, _source: dict, order: str, _dataset: str) -> dict:
+        return _audit(row.get(self.judgment_column), json.loads(row["audit_passages"]), order)
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
-        metadata = batch._metadata.copy()
-        sources = metadata.pop(_SOURCE)
-        judged = batch.to_pandas()
-        answers = (
-            {}
-            if judged.empty
-            else judged.set_index("order_row_id", verify_integrity=True)[self.judgment_column].to_dict()
-        )
-        if answers.keys() - set(range(2 * len(sources))):
-            msg = "Judge returned an unexpected display-order row ID."
-            raise ValueError(msg)
+        rows = batch.to_pandas().set_index("order_row_id", verify_integrity=True).to_dict("index")
         records = []
-        for i, (row, context, truncated) in enumerate(sources):
-            ab = self.audit_order(answers.get(2 * i), context, "ab")
-            ba = self.audit_order(answers.get(2 * i + 1), context, "ba")
-            decision = {key: _reconcile(ab[key], ba[key]) for key in ("a_can_replace_b", "b_can_replace_a")}
+        for pair_key in sorted({key.rsplit(":", 1)[0] for key in rows}):
+            orders = {order: rows.pop(f"{pair_key}:{order}", None) for order in ("ab", "ba")}
+            surviving = orders["ab"] if orders["ab"] is not None else orders["ba"]
+            if surviving is None:
+                msg = f"Unexpected display-order ID for {pair_key!r}"
+                raise ValueError(msg)
+            source = {k.removeprefix(_SOURCE): v for k, v in surviving.items() if k.startswith(_SOURCE)}
+            judgments = {}
+            for order, row in orders.items():
+                # A filtered order shares the pair context but has no answer to audit.
+                audit_row = row if row is not None else {**surviving, self.judgment_column: None}
+                judgments[order] = self.audit_order(audit_row, source, order, batch.dataset_name)
+            decision = {
+                key: _reconcile(judgments["ab"][key], judgments["ba"][key])
+                for key in ("a_can_replace_b", "b_can_replace_a")
+            }
             records.append(
-                {**row, "retention_decision": {**decision, "ab": ab, "ba": ba, "source_truncated": truncated}}
+                {
+                    **source,
+                    "retention_decision": {**decision, **judgments, "source_truncated": surviving["source_truncated"]},
+                }
             )
-        return replace(batch, data=pd.DataFrame(records), _metadata=metadata)
+        if rows:
+            msg = f"Unexpected display-order row IDs: {list(rows)[:2]}"
+            raise ValueError(msg)
+        return document_batch(batch, records)

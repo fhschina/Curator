@@ -6,7 +6,7 @@ Treat disagreements between the LLM judge and fuzzy dedup as candidates for manu
 
 ## Pipeline
 
-The content-retention judge reads the raw Step 3 pairs. Evidence preparation and inference run together in Step 5.
+The content-retention judge reads the raw Step 3 pairs. Evidence preparation and inference run together in Step 4.
 
 **1. `1_data_prep.py`** downloads and extracts a Common Crawl sample with jusText. This just gets you a realistic corpus to run fuzzy dedup against -- Common Crawl pages are full of real near-duplicate content (cookie notices, legal boilerplate, syndicated articles), which is exactly the kind of thing this eval is meant to check.
 
@@ -18,21 +18,21 @@ The content-retention judge reads the raw Step 3 pairs. Evidence preparation and
 - `all_pairwise` -- pairs every document in a group with every other document in that group, including removed-vs-removed pairs `keeper_removed` skips. More expensive, but also catches cases where fuzzy dedup grouped two documents together that shouldn't have been in the same group at all. Groups larger than `--max-group-size` (default 200) are not expanded to every pair; instead `--oversized-group-pairs` (default 50) random pairs are sampled from each.
 - `cross_group_sample` -- samples pairs of documents from *different* groups, i.e. pairs fuzzy dedup did **not** treat as duplicates. This checks the opposite failure mode: documents that should have been grouped together but weren't (missed duplicates).
 
-Run the script once per strategy you want to evaluate, each with its own `--output-path`. Every pair is labeled `expected_duplicate=true` (for `keeper_removed`/`all_pairwise`) or `false` (for `cross_group_sample`) -- this is fuzzy dedup's original decision, and step 6 later checks the judge's verdict against it.
+Run the script once per strategy you want to evaluate, each with its own `--output-path`. Every pair is labeled `expected_duplicate=true` (for `keeper_removed`/`all_pairwise`) or `false` (for `cross_group_sample`) -- this is fuzzy dedup's original decision, and step 5 later checks the judge's verdict against it.
 
-**4–5. Prepare evidence and judge each pair.** Step 5 reads the raw Step 3 pairs or the optional Step 4 span-alignment output. With `rubric: auto`, it selects one rubric from the original A/B pair and uses it for both display orders. General asks for a protected contribution on each side. Local checks classify every changed passage. Catalog and form checks distinguish routine fields from substantive differences. Prose checks look for five types of contribution on each side.
+**4. Prepare evidence and judge each pair.** Step 4 takes the full documents from Step 3. With `rubric: auto`, it selects one rubric from the original A/B pair and uses it for both display orders. General asks for a protected contribution on each side. Local checks classify every changed passage. Catalog and form checks distinguish routine fields from substantive differences. Prose checks look for five types of contribution on each side.
 
-The single `pair.jinja` displays both full documents followed by their difference passages. For prose it groups passages by nearby matching lines and includes available counterpart excerpts. Each rubric keeps its own system instructions and model response schema. Step 5 binds the passage IDs and a per-pair seed before calling the configured Data Designer model. Set `rubric: general` in the YAML to force the general rubric. The optional positive `seed_round` (default 1) selects another matched seed for both display orders.
+The single `pair.jinja` displays both full documents followed by their difference passages. For prose it groups passages by nearby matching lines and includes available counterpart excerpts. Each rubric keeps its own system instructions and model response schema. Step 4 binds the passage IDs and a per-pair seed before calling the configured Data Designer model. Set `rubric: general` in the YAML to force the general rubric. The optional positive `seed_round` (default 1) selects another matched seed for both display orders.
 
-After validating the original model reply, Step 5 writes the same JSON shape to `retention_decision.ab.judgment` and `retention_decision.ba.judgment`. Each contains `review` and the displayed sides `a` and `b`, each with a `reading` and an `evidence` list of `kind`, `span_id`, and `claim`. A missing or invalid reply has a null judgment and audit errors. Both replacement directions are mapped back to the original documents. Matching answers produce `yes` or `no`, opposite answers produce `order_inconsistent`, and a missing or indeterminate direction produces `unresolved`. Step 5 writes one result per input pair.
+After validating the original model reply, Step 4 writes the same JSON shape to `retention_decision.ab.judgment` and `retention_decision.ba.judgment`. Each contains `review` and the displayed sides `a` and `b`, each with a `reading` and an `evidence` list of `kind`, `span_id`, and `claim`. A missing or invalid reply has a null judgment and audit errors. Both replacement directions are mapped back to the original documents. Matching answers produce `yes` or `no`, opposite answers produce `order_inconsistent`, and a missing or indeterminate direction produces `unresolved`. By default Step 4 writes one result per input pair.
 
-**6. Analyze the decisions.** For `keeper_removed` pairs, Step 6 checks whether the keeper can replace the removed document. For either of the other strategies, coverage in either direction qualifies as a duplicate. The report includes unresolved pairs and display-order disagreements. The disagreements JSONL includes the evidence for manual review. Step 6 also reads previously saved judge outputs.
+**5. Analyze the decisions.** For `keeper_removed` pairs, Step 5 checks whether the keeper can replace the removed document. For either of the other strategies, coverage in either direction qualifies as a duplicate. The report includes unresolved pairs and display-order disagreements. The disagreements JSONL includes the evidence for manual review. Step 5 also reads previously saved judge outputs.
 
-**Prerequisites.** Step 1 needs network access to Common Crawl. Steps 2 and 3 use the GPU stages for fuzzy deduplication. Step 5 needs GPUs to serve the judge model or an existing compatible model endpoint.
+**Prerequisites.** Step 1 needs network access to Common Crawl. Steps 2 and 3 use the GPU stages for fuzzy deduplication. Step 4 needs GPUs to serve the judge model or an existing compatible model endpoint.
 
-## How Step 5 judges a one-line change
+## How Step 4 judges a one-line change
 
-The judge in #2426 asked whether keeping A preserves the content of B, and vice versa. Step 5 asks the same two questions. It now chooses the evidence to request for each pair and checks whether the answers agree when the documents switch places.
+The judge in #2426 asked whether keeping A preserves the content of B, and vice versa. Step 4 asks the same two questions. It now chooses the evidence to request for each pair and checks whether the answers agree when the documents switch places.
 
 In evaluation pair `H4-0044`, two French product listings differ on one line. A says `*La vente débute le 21/06/2025` and B says `*La vente débute le 24/06/2025`. All other lines match. With `rubric: auto`, the tutorial compares the lines in both orders and finds one line replaced by one line. That selects `single_local_edit` for both requests. The local rubric asks the model to classify every changed passage and explain what would be lost by dropping it.
 
@@ -43,9 +43,11 @@ In the first evaluation round, the model returned these checks in its local `spa
 | A, then B | `retain` the June 21 start date | `retain` the June 24 start date |
 | B, then A | `retain` the June 24 start date | `retain` the June 21 start date |
 
-Step 5 verifies each cited passage against its source and copies its role, ID and claim into the common evidence JSON. It maps the second answer back to the original document order before combining the two judgments. Keeping only A would lose June 24, and keeping only B would lose June 21. Both orders agree on each direction, so the pair gets `a_can_replace_b: no` and `b_can_replace_a: no`. If the orders give opposite answers on a direction, that direction gets `order_inconsistent`.
+Step 4 verifies each cited passage against its source and copies its role, ID and claim into the common evidence JSON. It maps the second answer back to the original document order before combining the two judgments. Keeping only A would lose June 24, and keeping only B would lose June 21. Both orders agree on each direction, so the pair gets `a_can_replace_b: no` and `b_can_replace_a: no`. If the orders give opposite answers on a direction, that direction gets `order_inconsistent`.
 
-**Where Curator fits.** Step 5 uses Curator's `LLMJudgeWorkflow` and `build_pipeline` for the reader, model configuration, Data Designer inference stage and writer. The tutorial supplies a Data Designer column to pass each row's citation-specific response schema and seed to the configured model. Its preparation and validation code determines which passages need a judgment, checks which document each citation belongs to, and combines the two answers into one pair decision.
+**Where Curator fits.** Step 4 uses the Curator workflow's public configuration and pipeline builders for reading pairs, running Data Designer and writing results. The tutorial inserts preparation before inference and reconciliation before the writer. Each display carries a row ID and its source columns. When inference omits a display, the judge stage joins the generated columns back to the input rows by ID. A configured score filter can also remove a display. With one surviving order, the output preserves that answer and marks both replacement directions `unresolved`. A score filter that removes both orders excludes the pair.
+
+The four rubrics use one Data Designer column to pass the selected response schema and the pair's seed to the model. The YAML's `seed_namespace` is part of the seed calculation, and the `c1_*` schema names travel in the model request. Both keep their original values so previously evaluated pairs produce identical requests. This workflow evaluates the first pass only.
 
 ## Quick start
 
@@ -73,16 +75,16 @@ python tutorials/eval/dedup/3_build_pair_dataset.py \
   --output-path output/dedup_eval/keeper_removed_pairs_raw \
   --pair-strategy keeper_removed
 
-# Step 5: judge each pair. First edit judge_config/fuzzy_pair_judge.yaml --
+# Step 4: judge each pair. First edit judge_config/fuzzy_pair_judge.yaml --
 # set models[0].model to a local model path or HF repo id, and size
 # num_replicas/tensor_parallel_size to your GPUs.
-python tutorials/eval/dedup/5_run_llm_judge.py \
+python tutorials/eval/dedup/4_run_llm_judge.py \
   --input-path output/dedup_eval/keeper_removed_pairs_raw \
   --output-path output/dedup_eval/judged_pairs
 
-# Step 6: summarize the results, and write disagreeing pairs out for
+# Step 5: summarize the results, and write disagreeing pairs out for
 # manual review.
-python tutorials/eval/dedup/6_analyze_results.py \
+python tutorials/eval/dedup/5_analyze_results.py \
   --judge-output-path output/dedup_eval/judged_pairs \
   --disagreements-output output/dedup_eval/disagreements.jsonl
 ```
@@ -92,17 +94,16 @@ python tutorials/eval/dedup/6_analyze_results.py \
 - `1_data_prep.py` -- downloads and extracts a Common Crawl sample with jusText.
 - `2_run_fuzzy_dedup.py` -- runs `FuzzyDeduplicationWorkflow(perform_removal=False)`.
 - `3_build_pair_dataset.py` -- builds labeled document pairs from fuzzy dedup's groups and removal decisions, using the per-strategy code in `build_pairs/`.
-- `4_span_alignment.py` -- diffs each pair's visible text into `SHARED`/`A_ONLY`/`B_ONLY` spans for the judge.
-- `judge_config/fuzzy_pair_judge.yaml`, `judge_config/system.jinja`, `judge_config/pair.jinja` -- the Step 5 model settings, routed system instructions and document template. The four model output schemas are stored in `judge_config/response_formats.json`.
-- `5_run_llm_judge.py` -- runs the Curator reader, display-order preparation, Data Designer inference, evidence validation and writer. Pass `--endpoint` with a base URL ending in `/v1` to reuse a running model.
+- `judge_config/fuzzy_pair_judge.yaml`, `judge_config/system.jinja`, `judge_config/pair.jinja` -- the Step 4 model settings, routed system instructions and document template. The four model output schemas are stored in `judge_config/response_formats.json`.
+- `4_run_llm_judge.py` -- runs the Curator reader, display-order preparation, Data Designer inference, evidence validation and writer. Pass `--endpoint` with a base URL ending in `/v1` to reuse a running model.
   - [prepare_evidence.py](content_retention/prepare_evidence.py) selects the rubric in `profile_for` and builds the two requests with passage IDs for each display order.
   - [routed.py](content_retention/routed.py) connects preparation and validation to the pipeline and passes each prepared request to the Data Designer model.
   - [evidence.py](content_retention/evidence.py) checks the rubric-specific reply against the cited passages, maps its decision back to the original sides and converts valid evidence to the common JSON format. [retention.py](retention.py) then reconciles the two directional judgments.
-- `6_analyze_results.py` -- buckets the judge's verdicts and reports disagreement rates against fuzzy dedup's decisions.
+- `5_analyze_results.py` -- buckets the judge's verdicts and reports disagreement rates against fuzzy dedup's decisions.
 
 For a distributed Ray job, make the tutorial importable on each worker. For example, from the repository root:
 
 ```bash
 ray job submit --address "$RAY_API_SERVER_ADDRESS" --working-dir tutorials/eval/dedup -- \
-  python 5_run_llm_judge.py --input-path /shared/pairs --output-path /shared/judgments
+  python 4_run_llm_judge.py --input-path /shared/pairs --output-path /shared/judgments
 ```

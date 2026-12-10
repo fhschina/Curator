@@ -26,7 +26,7 @@ import data_designer.config as dd
 from data_designer.engine.models.clients.errors import ProviderError
 from data_designer.engine.models.utils import ChatMessage
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
-from retention import CombineOrders, PrepareOrders, _document
+from retention import CombineOrders, PrepareOrders, document
 
 from nemo_curator.utils.file_utils import get_fs, read_json_file
 
@@ -66,6 +66,8 @@ def load_rubrics(config: dict, directory: Path) -> dict:
 
 @dataclass(kw_only=True)
 class PrepareRoutedOrders(PrepareOrders):
+    """Select the rubric once and prepare both row-specific requests before inference."""
+
     rubrics: dict = field(repr=False)
     rubric: str
     excerpt_guide: str
@@ -80,8 +82,8 @@ class PrepareRoutedOrders(PrepareOrders):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["order_row_id", "judge_request"]
 
-    def prepare_pair(self, row: dict, dataset: str) -> tuple[list[dict], list, bool]:
-        documents = {side: _document(row, side) for side in "ab"}
+    def prepare_pair(self, row: dict, dataset: str) -> tuple[list[dict], bool]:
+        documents = {side: document(row, side) for side in "ab"}
         text_a, text_b = (documents[side][0] for side in "ab")
         profile = profile_for(text_a, text_b) if self.rubric == "auto" else self.rubric
         pair_id = row.get("pair_id")
@@ -104,12 +106,15 @@ class PrepareRoutedOrders(PrepareOrders):
             displays, self.rubrics[profile], self.excerpt_guide, self.seed_namespace, self.seed_round
         )
         # JSON prevents tabular backends from merging different row-specific schema keys.
-        orders = [{"judge_request": json.dumps(item["request"], ensure_ascii=False)} for item in prepared]
-        return (
-            orders,
-            [item["audit"] for item in prepared],
-            any(status.startswith("truncated") for _, status in documents.values()),
-        )
+        orders = [
+            {
+                "judge_request": json.dumps(item["request"], ensure_ascii=False),
+                "citation_map": json.dumps(item["audit"]["citations"], ensure_ascii=False),
+                "source_profile": profile,
+            }
+            for item in prepared
+        ]
+        return orders, any(status.startswith("truncated") for _, status in documents.values())
 
 
 def judge_column(name: str, model_alias: str) -> dd.CustomColumnConfig:
@@ -137,8 +142,21 @@ def judge_column(name: str, model_alias: str) -> dd.CustomColumnConfig:
 
 @dataclass
 class CombineRoutedOrders(CombineOrders):
-    def audit_order(self, answer: dict | None, context: list, order: str) -> dict:
-        task = context[0 if order == "ab" else 1]
+    """Verify the returned evidence and preserve its original source coordinates."""
+
+    def audit_order(self, row: dict, source: dict, order: str, dataset: str) -> dict:
+        request = json.loads(row["judge_request"])
+        task = {
+            "display_order": order,
+            "dataset": dataset,
+            "source_profile": row["source_profile"],
+            "response_format": request["response_format"],
+            "seed": request["seed"],
+            "citations": json.loads(row["citation_map"]),
+        }
+        for side, original in zip("ab", order, strict=True):
+            task[f"text_{side}"], task[f"document_{side}_completeness"] = document(source, original)
+        answer = row.get(self.judgment_column)
         result = summarize_order(task, answer if isinstance(answer, dict) else None)
         normalized = (
             normalize_answer(json.loads(answer["content"]), task["source_profile"]) if result["valid"] else None

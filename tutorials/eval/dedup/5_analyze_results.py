@@ -13,13 +13,13 @@
 # limitations under the License.
 
 """
-Summarize the fuzzy-dedup-eval LLM judge output (step 6): compare the first-pass
+Summarize the fuzzy-dedup-eval LLM judge output (step 5): compare the first-pass
 replacement decision with what each pair's `pair_type` implied fuzzy dedup decided
 (`expected_duplicate`, written by 3_build_pair_dataset.py).
 Saved results from the legacy judge are summarized by `relation_type`.
 
 Example:
-    python tutorials/eval/dedup/6_analyze_results.py \
+    python tutorials/eval/dedup/5_analyze_results.py \
         --judge-output-path output/dedup_eval/judged_pairs \
         --disagreements-output output/dedup_eval/disagreements.jsonl
 """
@@ -208,7 +208,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--judge-output-path",
         required=True,
-        help="Directory of JSONL or Parquet part files written by 5_run_llm_judge.py (step 5).",
+        help="Directory of JSONL or Parquet part files written by 4_run_llm_judge.py (step 4).",
     )
     parser.add_argument(
         "--disagreements-output",
