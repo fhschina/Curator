@@ -30,6 +30,23 @@ After validating the original model reply, Step 5 writes the same JSON shape to 
 
 **Prerequisites.** Step 1 needs network access to Common Crawl. Steps 2 and 3 use the GPU stages for fuzzy deduplication. Step 5 needs GPUs to serve the judge model or an existing compatible model endpoint.
 
+## How Step 5 judges a one-line change
+
+The judge in #2426 asked whether keeping A preserves the content of B, and vice versa. Step 5 asks the same two questions. It now chooses the evidence to request for each pair and checks whether the answers agree when the documents switch places.
+
+In evaluation pair `H4-0044`, two French product listings differ on one line. A says `*La vente débute le 21/06/2025` and B says `*La vente débute le 24/06/2025`. All other lines match. With `rubric: auto`, the tutorial compares the lines in both orders and finds one line replaced by one line. That selects `single_local_edit` for both requests. The local rubric asks the model to classify every changed passage and explain what would be lost by dropping it.
+
+In the first evaluation round, the model returned these checks in its local `span_checks` format. The IDs refer to the sides **as displayed** in each request.
+
+| Documents shown | `A1` (first document) | `B1` (second document) |
+| --- | --- | --- |
+| A, then B | `retain` the June 21 start date | `retain` the June 24 start date |
+| B, then A | `retain` the June 24 start date | `retain` the June 21 start date |
+
+Step 5 verifies each cited passage against its source and copies its role, ID and claim into the common evidence JSON. It maps the second answer back to the original document order before combining the two judgments. Keeping only A would lose June 24, and keeping only B would lose June 21. Both orders agree on each direction, so the pair gets `a_can_replace_b: no` and `b_can_replace_a: no`. If the orders give opposite answers on a direction, that direction gets `order_inconsistent`.
+
+**Where Curator fits.** Step 5 uses Curator's `LLMJudgeWorkflow` and `build_pipeline` for the reader, model configuration, Data Designer inference stage and writer. The tutorial supplies a Data Designer column to pass each row's citation-specific response schema and seed to the configured model. Its preparation and validation code determines which passages need a judgment, checks which document each citation belongs to, and combines the two answers into one pair decision.
+
 ## Quick start
 
 ```bash
@@ -78,6 +95,9 @@ python tutorials/eval/dedup/6_analyze_results.py \
 - `4_span_alignment.py` -- diffs each pair's visible text into `SHARED`/`A_ONLY`/`B_ONLY` spans for the judge.
 - `judge_config/fuzzy_pair_judge.yaml`, `judge_config/system.jinja`, `judge_config/pair.jinja` -- the Step 5 model settings, routed system instructions and document template. The four model output schemas are stored in `judge_config/response_formats.json`.
 - `5_run_llm_judge.py` -- runs the Curator reader, display-order preparation, Data Designer inference, evidence validation and writer. Pass `--endpoint` with a base URL ending in `/v1` to reuse a running model.
+  - [prepare_evidence.py](content_retention/prepare_evidence.py) selects the rubric in `profile_for` and builds the two requests with passage IDs for each display order.
+  - [routed.py](content_retention/routed.py) connects preparation and validation to the pipeline and passes each prepared request to the Data Designer model.
+  - [evidence.py](content_retention/evidence.py) checks the rubric-specific reply against the cited passages, maps its decision back to the original sides and converts valid evidence to the common JSON format. [retention.py](retention.py) then reconciles the two directional judgments.
 - `6_analyze_results.py` -- buckets the judge's verdicts and reports disagreement rates against fuzzy dedup's decisions.
 
 For a distributed Ray job, make the tutorial importable on each worker. For example, from the repository root:
