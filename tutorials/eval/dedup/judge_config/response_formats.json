@@ -1,0 +1,173 @@
+{
+  "general": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "source_evidence",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "review": {
+            "type": "boolean"
+          },
+          "evidence_a": {
+            "type": "array",
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "span_id": {
+                  "type": "string"
+                },
+                "contribution": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "span_id",
+                "contribution"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "evidence_b": {
+            "type": "array",
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "span_id": {
+                  "type": "string"
+                },
+                "contribution": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "span_id",
+                "contribution"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "reason",
+          "review",
+          "evidence_a",
+          "evidence_b"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "single_local_edit": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "context_checks",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "review": {
+            "type": "boolean"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "span_checks": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "review",
+          "overview",
+          "span_checks"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "catalog_form": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "catalog_witness",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "review": {
+            "type": "boolean"
+          },
+          "reading_a": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 280
+          },
+          "decision_a": {
+            "type": "string"
+          },
+          "reading_b": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 280
+          },
+          "decision_b": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "review",
+          "reading_a",
+          "decision_a",
+          "reading_b",
+          "decision_b"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "separate_prose_passages": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "typed_witnesses",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "review": {
+            "type": "boolean"
+          },
+          "reading_a": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "witnesses_a": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "reading_b": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "witnesses_b": {
+            "type": "object",
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "review",
+          "reading_a",
+          "witnesses_a",
+          "reading_b",
+          "witnesses_b"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

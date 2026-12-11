@@ -94,7 +94,6 @@ def build_cross_group_sample_pairs(  # noqa: C901, PLR0913
                     "id_b": id_b,
                     "doc_id_a": doc_a.get("url"),
                     "doc_id_b": doc_b.get("url"),
-                    # 4_span_alignment.py adds semantic_diff/truncated from these before the judge sees them.
                     "text_a": doc_a.get("text"),
                     "text_b": doc_b.get("text"),
                     "pair_id": f"pair-{len(pairs):07d}",
@@ -119,5 +118,5 @@ def build_cross_group_sample_pairs(  # noqa: C901, PLR0913
 
     logger.info(
         f"Wrote {len(pairs)} 'cross_group_sample' raw pairs across {num_files} part file(s) to {output_dir}. "
-        "Run 4_span_alignment.py next."
+        "Run 4_run_llm_judge.py next."
     )
