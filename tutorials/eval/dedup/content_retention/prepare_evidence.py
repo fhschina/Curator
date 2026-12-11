@@ -234,9 +234,8 @@ def _aligned_groups(pair: dict, spans_a: list[dict], spans_b: list[dict]) -> lis
     return groups
 
 
-def statement_spans(task: dict, side: str) -> dict[str, dict]:
+def statement_spans(task: dict, side: str) -> Iterator[dict]:
     text = task[f"text_{side}"]
-    statements = {}
     for parent, span in task["citations"].items():
         if parent[0].lower() != side:
             continue
@@ -248,10 +247,8 @@ def statement_spans(task: dict, side: str) -> dict[str, dict]:
             if piece.strip():
                 left = span["start"] + start + len(piece) - len(piece.lstrip())
                 right = span["start"] + start + len(piece.rstrip())
-                sid = f"{side.upper()}S{len(statements) + 1}"
-                statements[sid] = {"start": left, "end": right, "text": text[left:right], "parent": parent}
+                yield {"start": left, "end": right, "text": text[left:right], "parent": parent}
             start = stop
-    return statements
 
 
 def letter_grams(text: str) -> set[str]:
@@ -318,8 +315,7 @@ def _normalized(text: str) -> str:
 def _short_changes(task: dict, side: str, other: str, index: ExcerptIndex) -> list[dict]:
     opposite = _normalized(task[f"text_{other}"])
     candidates = {}
-    statements = list(statement_spans(task, side).values())
-    for span in statements:
+    for span in statement_spans(task, side):
         quote = span["text"]
         if len(quote) <= MAX_STATEMENT_CHARS and any(char.isalnum() for char in quote):
             key = _normalized(quote)
@@ -348,8 +344,8 @@ def _short_changes(task: dict, side: str, other: str, index: ExcerptIndex) -> li
 
 def render_orders(
     rows: list[dict], rubric: dict, excerpt_guide: str, seed_namespace: str, seed_round: int = 1
-) -> list[dict]:
-    """Share source spans and retrieved excerpts; render each display order with its own citation IDs."""
+) -> list[tuple[dict, dict]]:
+    """Return the model request and its citation map for each display order."""
     ab, ba = rows
     profile = ab["source_profile"]
     context = _cited_spans(ab, profile in _LABEL_WITH_ROWS)
@@ -385,10 +381,5 @@ def render_orders(
             "seed": seed,
             "response_format": bound_response_format(rubric["schema"], citations, row),
         }
-        prepared.append(
-            {
-                "request": request,
-                "audit": {**row, "citations": citations, "response_format": request["response_format"], "seed": seed},
-            }
-        )
+        prepared.append((request, citations))
     return prepared

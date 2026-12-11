@@ -160,11 +160,11 @@ class PrepareRoutedOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
         # JSON prevents tabular backends from merging different row-specific schema keys.
         orders = [
             {
-                "judge_request": json.dumps(item["request"], ensure_ascii=False),
-                "citation_map": json.dumps(item["audit"]["citations"], ensure_ascii=False),
+                "judge_request": json.dumps(request, ensure_ascii=False),
+                "citation_map": json.dumps(citations, ensure_ascii=False),
                 "source_profile": profile,
             }
-            for item in prepared
+            for request, citations in prepared
         ]
         return orders, incomplete
 
