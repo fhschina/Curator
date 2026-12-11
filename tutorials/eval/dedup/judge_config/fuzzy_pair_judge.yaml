@@ -1,5 +1,5 @@
 # Changing this namespace changes the per-pair seeds for existing evaluations.
-seed_namespace: training-utility-regression24
+seed_namespace: content-retention
 models:
   - alias: judge
     model: /path/to/your/hf_cache/Qwen3.8-27B-FP8
