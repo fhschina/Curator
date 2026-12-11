@@ -21,8 +21,13 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import gettempdir
 
-from content_retention.routed import CombineRoutedOrders, PrepareRoutedOrders, judge_column, load_rubrics
-from retention import CombineOrders, PairJudgeStage, PrepareOrders
+from content_retention.routed import (
+    CombineRoutedOrders,
+    PairJudgeStage,
+    PrepareRoutedOrders,
+    judge_column,
+    load_rubrics,
+)
 
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.core.client import RayClient
@@ -96,11 +101,10 @@ def validate_judge_config(config: dict) -> None:
         require_strings(model, ("alias", "model"), "models[]")
     for stage in stages:
         require_strings(stage, ("name",), "execution.stages[]")
-    if "rubric" not in config and all(stage["judges"] for stage in stages):
-        names = {validate_native_judge(judge) for stage in stages for judge in stage["judges"]}
-        if "retention_judge" in config and config["retention_judge"] not in names:
-            msg = "retention_judge must name a judge in execution.stages[].judges."
-            raise ValueError(msg)
+    if "retention_judge" not in config and "rubric" not in config and all(stage["judges"] for stage in stages):
+        for stage in stages:
+            for judge in stage["judges"]:
+                validate_native_judge(judge)
         return
     require_strings(
         config,
@@ -121,27 +125,25 @@ def require_strings(config: dict, keys: tuple[str, ...], section: str) -> None:
         raise ValueError(msg)
 
 
-def validate_native_judge(judge: dict) -> str:
+def validate_native_judge(judge: dict) -> None:
     require_strings(judge, ("name", "prompt_path"), "execution.stages[].judges[]")
     for score in judge["scores"]:
         require_strings(score, ("name", "description"), "judge scores[]")
         if "options" not in score:
             msg = f"Judge YAML score {score['name']!r} is missing options."
             raise ValueError(msg)
-    return judge["name"]
 
 
 def _run_pipeline(workflow: LLMJudgeWorkflow, endpoint: str) -> None:
     config = workflow.config
     name = config.get("retention_judge")
-    routed = "rubric" in config
     judge_stages = []
     for stage in config["execution"]["stages"]:
         judges = stage["judges"]
         builder, providers = build_config_builder(
             workflow.config_path, endpoint=endpoint, models=config["models"], judges=judges
         )
-        if routed:
+        if name is not None:
             builder.add_column(judge_column(name, config["models"][0]["alias"]))
         names = {judge["name"] for judge in judges}
         filters = [*stage.get("filters", []), *(f for f in config.get("filters", []) if f["judge"] in names)]
@@ -159,28 +161,24 @@ def _run_pipeline(workflow: LLMJudgeWorkflow, endpoint: str) -> None:
         files_per_partition=workflow.files_per_partition,
     )
     if name is not None:
-        prepare, combine = PrepareOrders(), CombineOrders(judgment_column=name)
-        if routed:
-            directory = workflow.config_path.parent
-            guide = (
-                (directory / config["excerpt_guide_path"]).read_text(encoding="utf-8")
-                if "excerpt_guide_path" in config
-                else config["excerpt_guide"]
-            )
-            prepare = PrepareRoutedOrders(
+        directory = workflow.config_path.parent
+        guide = (
+            (directory / config["excerpt_guide_path"]).read_text(encoding="utf-8")
+            if "excerpt_guide_path" in config
+            else config["excerpt_guide"]
+        )
+        pipeline.stages = [
+            pipeline.stages[0],
+            PrepareRoutedOrders(
                 rubrics=load_rubrics(config, directory),
                 rubric=config["rubric"],
                 excerpt_guide=guide,
                 seed_namespace=config["seed_namespace"],
                 seed_round=config.get("seed_round", 1),
                 pairs_per_batch=config.get("pairs_per_batch", 16),
-            )
-            combine = CombineRoutedOrders(judgment_column=name)
-        pipeline.stages = [
-            pipeline.stages[0],
-            prepare,
+            ),
             *(PairJudgeStage.for_stage(stage) for stage in pipeline.stages[1:-1]),
-            combine,
+            CombineRoutedOrders(judgment_column=name),
             pipeline.stages[-1],
         ]
     pipeline.run(executor=RayDataExecutor(), checkpoint_path=workflow.checkpoint_path)

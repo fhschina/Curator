@@ -51,7 +51,7 @@ The local rubric can also protect a passage the model marked `covered`. This app
 
 **Where Curator fits.** Step 4 uses the Curator workflow's public configuration and pipeline builders for reading pairs, running Data Designer and writing results. The tutorial inserts preparation before inference and reconciliation before the writer. Each display carries a row ID and its source columns. When inference omits a display, the judge stage joins the generated columns back to the input rows by ID.
 
-**Score filters.** Curator's YAML score filters can target a judge and score explicitly listed in `execution.stages[].judges[].scores`. The routed configurations, including `rubric: auto` and `rubric: general`, use `judges: []` and add their judgment column at runtime. A YAML score filter targeting that column fails configuration validation. In a native retention configuration with declared scores, filtering out one display preserves the surviving answer and marks both replacement directions `unresolved`. Filtering out both displays excludes the pair.
+**Score filters.** Curator's YAML score filters can target a judge and score explicitly listed in `execution.stages[].judges[].scores`. The routed configurations, including `rubric: auto` and `rubric: general`, use `judges: []` and add their judgment column at runtime. A YAML score filter targeting that column fails configuration validation.
 
 | Routed stage | Columns read | Columns written |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ The local rubric can also protect a passage the model marked `covered`. This app
 | Judge | `order_row_id`, `judge_request` | The configured judge column (default `judgment`) alongside the input columns |
 | Combine orders | `order_row_id`, `source_truncated`, the judge column, `judge_request`, `citation_map`, `source_profile`, and `source__` columns including both original texts | Original input columns restored by name, plus `retention_decision` |
 
-With `judges: []`, the YAML must name the routed `retention_judge`, `rubric`, `seed_namespace`, prompt and schema paths, and the excerpt guide (inline or by path). A native configuration instead lists its judges in the execution stages.
+With `judges: []`, the YAML must name the routed `retention_judge`, `rubric`, `seed_namespace`, prompt and schema paths, and the excerpt guide (inline or by path). To run the original #2426 judge, use its YAML and templates with span-aligned input. Its YAML lists judges and scores in the execution stages and omits the tutorial’s `retention_judge` and `rubric` keys.
 
 The four rubrics use one Data Designer column to pass the selected response schema and the pair's seed to the model. The rubric selects the schema, whose name is sent in `response_format.json_schema.name`. Changing the YAML's `seed_namespace` changes the derived seeds. This workflow evaluates the first pass only.
 
@@ -111,8 +111,8 @@ python tutorials/eval/dedup/5_analyze_results.py \
 - `judge_config/fuzzy_pair_judge.yaml`, `judge_config/system.jinja`, `judge_config/pair.jinja` -- the Step 4 model settings, routed system instructions and document template. The four model output schemas are stored in `judge_config/response_formats.json`.
 - `4_run_llm_judge.py` -- runs the Curator reader, display-order preparation, Data Designer inference, evidence validation and writer. Pass `--endpoint` with a base URL ending in `/v1` to reuse a running model.
   - [prepare_evidence.py](content_retention/prepare_evidence.py) selects the rubric in `profile_for` and builds the two requests with passage IDs for each display order.
-  - [routed.py](content_retention/routed.py) connects preparation and validation to the pipeline and passes each prepared request to the Data Designer model.
-  - [evidence.py](content_retention/evidence.py) checks the rubric-specific reply against the cited passages, maps its decision back to the original sides and converts valid evidence to the common JSON format. [retention.py](retention.py) then reconciles the two directional judgments.
+  - [routed.py](content_retention/routed.py) connects preparation and validation to the pipeline, passes each prepared request to Data Designer, and reconciles the two display orders by row ID.
+  - [evidence.py](content_retention/evidence.py) checks the rubric-specific reply against the cited passages, maps its decision back to the original sides and converts valid evidence to the common JSON format.
 - `5_analyze_results.py` -- buckets the judge's verdicts and reports disagreement rates against fuzzy dedup's decisions.
 
 For a distributed Ray job, make the tutorial importable on each worker. For example, from the repository root:
