@@ -217,12 +217,8 @@ def _witness_evidence(reply: dict, task: dict, additions: dict) -> str:
     return "\n".join(readings)
 
 
-def audit_citations(content: str, task: dict) -> tuple[dict | None, list[str], list[str]]:
+def audit_citations(reply: dict, task: dict) -> tuple[dict | None, list[str], list[str]]:
     """Validate the response shape once, then check ID ownership, source offsets and retention policy."""
-    try:
-        reply = json.loads(content)
-    except (ValueError, TypeError) as exc:
-        return None, ["invalid_json:" + str(exc)], []
     try:
         Draft202012Validator(task["response_format"]["json_schema"]["schema"]).validate(reply)
     except ValidationError as exc:
@@ -262,7 +258,7 @@ def audit_citations(content: str, task: dict) -> tuple[dict | None, list[str], l
 
 def summarize_order(order: dict, answer: dict | None) -> dict:
     """Validate the returned evidence and map the displayed sides back to the original pair."""
-    parsed, notes, finish = None, [], None
+    reply, parsed, notes, finish = None, None, [], None
     if answer is None:
         errors = ["request_failure:missing_order"]
     elif answer.get("error"):
@@ -270,7 +266,13 @@ def summarize_order(order: dict, answer: dict | None) -> dict:
     else:
         finish = answer["finish_reason"]
         try:
-            parsed, errors, notes = audit_citations(answer["content"], order)
+            content = answer["content"]
+            try:
+                reply = json.loads(content)
+            except (ValueError, TypeError) as exc:
+                errors = ["invalid_json:" + str(exc)]
+            else:
+                parsed, errors, notes = audit_citations(reply, order)
         except (TypeError, KeyError, IndexError) as exc:
             errors = ["invalid_response_envelope:" + str(exc)]
         if finish != "stop":
@@ -285,6 +287,7 @@ def summarize_order(order: dict, answer: dict | None) -> dict:
         "b_can_replace_a": b,
         "valid": not errors,
         "audit_errors": errors,
+        "judgment": normalize_answer(reply, order["source_profile"]) if not errors else None,
         "source_profile": order["source_profile"],
         "seed": order["seed"],
         "primary_evidence": {

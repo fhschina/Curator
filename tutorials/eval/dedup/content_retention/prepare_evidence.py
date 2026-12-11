@@ -29,6 +29,8 @@ from nemo_curator.stages.text.utils.text_utils import get_ngrams
 
 from .evidence import bound_response_format
 
+ExcerptIndex = list[tuple[int, int, set[str]]]
+
 
 @lru_cache(maxsize=16)
 def _template(source: str) -> Template:
@@ -281,11 +283,11 @@ def _ranges(text: str) -> Iterator[tuple[int, int]]:
             start = stop
 
 
-def search_index(text: str) -> list[tuple[int, int, set[str]]]:
+def search_index(text: str) -> ExcerptIndex:
     return [(start, end, key) for start, end in _ranges(text) if (key := letter_grams(text[start:end]))]
 
 
-def _matching_excerpt(source: str, other_text: str, index: list[tuple[int, int, set[str]]]) -> dict | None:
+def _matching_excerpt(source: str, other_text: str, index: ExcerptIndex) -> dict | None:
     grams = letter_grams(source)
     best = None
     best_score = MIN_TRIGRAM_SIMILARITY
@@ -297,8 +299,7 @@ def _matching_excerpt(source: str, other_text: str, index: list[tuple[int, int, 
     return best
 
 
-def _add_counterparts(pair: dict, change_groups: list[dict]) -> list[dict]:
-    indexes = {side: search_index(pair[f"text_{side}"]) for side in "ab"}
+def _add_counterparts(pair: dict, change_groups: list[dict], indexes: dict[str, ExcerptIndex]) -> list[dict]:
     for group in change_groups:
         for side, other in (("a", "b"), ("b", "a")):
             for span in group[side]:
@@ -314,7 +315,7 @@ def _normalized(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
-def _short_changes(task: dict, side: str, other: str) -> list[dict]:
+def _short_changes(task: dict, side: str, other: str, index: ExcerptIndex) -> list[dict]:
     opposite = _normalized(task[f"text_{other}"])
     candidates = {}
     statements = list(statement_spans(task, side).values())
@@ -332,7 +333,6 @@ def _short_changes(task: dict, side: str, other: str) -> list[dict]:
 
     selected = sorted(candidates.values(), key=priority)[:MAX_PER_SIDE]
     other_text = task[f"text_{other}"]
-    index = search_index(other_text)
     excerpts = []
     for span in sorted(selected, key=lambda span: span["start"]):
         item = {
@@ -354,10 +354,11 @@ def render_orders(
     profile = ab["source_profile"]
     context = _cited_spans(ab, profile in _LABEL_WITH_ROWS)
     citations = {span["id"]: span for spans in context.values() for span in spans}
+    indexes = {side: search_index(ab[f"text_{side}"]) for side in "ab"}
     if profile == "separate_prose_passages":
-        context["change_groups"] = _add_counterparts(ab, _aligned_groups(ab, **context))
+        context["change_groups"] = _add_counterparts(ab, _aligned_groups(ab, **context), indexes)
     source = {**ab, "citations": citations}
-    excerpts = {side: _short_changes(source, side, other) for side, other in ("ab", "ba")}
+    excerpts = {side: _short_changes(source, side, other, indexes[other]) for side, other in ("ab", "ba")}
     reverse_context = {}
     reverse_excerpts = {}
     for side, other in ("ab", "ba"):

@@ -47,7 +47,11 @@ In the first evaluation round, the model returned these checks in its local `spa
 
 Step 4 verifies each cited passage against its source and copies its role, ID and claim into the common evidence JSON. It maps the second answer back to the original document order before combining the two judgments. Keeping only A would lose June 24, and keeping only B would lose June 21. Both orders agree on each direction, so the pair gets `a_can_replace_b: no` and `b_can_replace_a: no`. If the orders give opposite answers on a direction, that direction gets `order_inconsistent`.
 
-**Where Curator fits.** Step 4 uses the Curator workflow's public configuration and pipeline builders for reading pairs, running Data Designer and writing results. The tutorial inserts preparation before inference and reconciliation before the writer. Each display carries a row ID and its source columns. When inference omits a display, the judge stage joins the generated columns back to the input rows by ID. A configured score filter can also remove a display. With one surviving order, the output preserves that answer and marks both replacement directions `unresolved`. A score filter that removes both orders excludes the pair.
+The local rubric can also protect a passage the model marked `covered`. This applies when `review` is false and that side has no retained evidence yet. The span must contain sentence-ending punctuation, must not start with `#` after trimming whitespace, and must have at least 90% of its letters in one recognized writing system. The minimum is 35 letters for Latin or 12 for another recognized script. The opposite document must have zero letters in that script and meet the letter minimum for another script. When those conditions hold, the audit adds the passage as evidence to keep that side and records `body_script_coverage:<span_id>:<script>`. The saved model judgment still shows its original `covered` label.
+
+**Where Curator fits.** Step 4 uses the Curator workflow's public configuration and pipeline builders for reading pairs, running Data Designer and writing results. The tutorial inserts preparation before inference and reconciliation before the writer. Each display carries a row ID and its source columns. When inference omits a display, the judge stage joins the generated columns back to the input rows by ID.
+
+**Score filters.** Curator's YAML score filters can target a judge and score explicitly listed in `execution.stages[].judges[].scores`. The routed configurations, including `rubric: auto` and `rubric: general`, use `judges: []` and add their judgment column at runtime. A YAML score filter targeting that column fails configuration validation. In a native retention configuration with declared scores, filtering out one display preserves the surviving answer and marks both replacement directions `unresolved`. Filtering out both displays excludes the pair.
 
 | Routed stage | Columns read | Columns written |
 | --- | --- | --- |
@@ -57,7 +61,7 @@ Step 4 verifies each cited passage against its source and copies its role, ID an
 
 With `judges: []`, the YAML must name the routed `retention_judge`, `rubric`, `seed_namespace`, prompt and schema paths, and the excerpt guide (inline or by path). A native configuration instead lists its judges in the execution stages.
 
-The four rubrics use one Data Designer column to pass the selected response schema and the pair's seed to the model. The YAML's `seed_namespace` is part of the seed calculation, and the `c1_*` schema names travel in the model request. Both keep their original values so previously evaluated pairs produce identical requests. This workflow evaluates the first pass only.
+The four rubrics use one Data Designer column to pass the selected response schema and the pair's seed to the model. Changing the YAML's `seed_namespace` changes the derived seeds. The `c1_*` labels are the original values of `response_format.json_schema.name`. The tutorial selects a schema by rubric, and renaming the label would change the request sent to the model. The existing values allow exact request comparisons with earlier runs. This workflow evaluates the first pass only.
 
 ## Quick start
 

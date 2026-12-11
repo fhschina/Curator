@@ -30,7 +30,7 @@ from retention import CombineOrders, PrepareOrders, documents_for_pair, saved_te
 
 from nemo_curator.utils.file_utils import get_fs, read_json_file
 
-from .evidence import normalize_answer, summarize_order
+from .evidence import summarize_order
 from .prepare_evidence import profile_for, render_orders
 
 if TYPE_CHECKING:
@@ -160,9 +160,7 @@ class CombineRoutedOrders(CombineOrders):
             task[f"text_{side}"] = saved_text(source[f"text_{original}"])
         answer = row.get(self.judgment_column)
         result = summarize_order(task, answer if isinstance(answer, dict) else None)
-        normalized = (
-            normalize_answer(json.loads(answer["content"]), task["source_profile"]) if result["valid"] else None
-        )
+        normalized = result["judgment"]
         ids = (
             {
                 witness["span_id"]
@@ -173,4 +171,4 @@ class CombineRoutedOrders(CombineOrders):
             if normalized is not None
             else set()
         )
-        return {**result, "judgment": normalized, "cited_passages": [task["citations"][key] for key in sorted(ids)]}
+        return {**result, "cited_passages": [task["citations"][key] for key in sorted(ids)]}
