@@ -61,7 +61,7 @@ The local rubric can also protect a passage the model marked `covered`. This app
 
 With `judges: []`, the YAML must name the routed `retention_judge`, `rubric`, `seed_namespace`, prompt and schema paths, and the excerpt guide (inline or by path). A native configuration instead lists its judges in the execution stages.
 
-The four rubrics use one Data Designer column to pass the selected response schema and the pair's seed to the model. Changing the YAML's `seed_namespace` changes the derived seeds. The `c1_*` labels are the original values of `response_format.json_schema.name`. The tutorial selects a schema by rubric, and renaming the label would change the request sent to the model. The existing values allow exact request comparisons with earlier runs. This workflow evaluates the first pass only.
+The four rubrics use one Data Designer column to pass the selected response schema and the pair's seed to the model. The rubric selects the schema, whose name is sent in `response_format.json_schema.name`. Changing the YAML's `seed_namespace` changes the derived seeds. This workflow evaluates the first pass only.
 
 ## Quick start
 

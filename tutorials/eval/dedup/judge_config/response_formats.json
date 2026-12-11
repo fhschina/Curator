@@ -2,7 +2,7 @@
   "general": {
     "type": "json_schema",
     "json_schema": {
-      "name": "c1_source_evidence",
+      "name": "source_evidence",
       "schema": {
         "type": "object",
         "properties": {
@@ -66,7 +66,7 @@
   "single_local_edit": {
     "type": "json_schema",
     "json_schema": {
-      "name": "c1_context_checks",
+      "name": "context_checks",
       "schema": {
         "type": "object",
         "properties": {
@@ -95,7 +95,7 @@
   "catalog_form": {
     "type": "json_schema",
     "json_schema": {
-      "name": "c1_catalog_witness",
+      "name": "catalog_witness",
       "schema": {
         "type": "object",
         "properties": {
@@ -133,7 +133,7 @@
   "separate_prose_passages": {
     "type": "json_schema",
     "json_schema": {
-      "name": "c1_typed_witnesses",
+      "name": "typed_witnesses",
       "schema": {
         "type": "object",
         "properties": {
