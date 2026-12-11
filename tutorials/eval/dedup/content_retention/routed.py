@@ -26,7 +26,7 @@ import data_designer.config as dd
 from data_designer.engine.models.clients.errors import ProviderError
 from data_designer.engine.models.utils import ChatMessage
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
-from retention import CombineOrders, PrepareOrders, document
+from retention import CombineOrders, PrepareOrders, documents_for_pair, saved_text
 
 from nemo_curator.utils.file_utils import get_fs, read_json_file
 
@@ -73,17 +73,15 @@ class PrepareRoutedOrders(PrepareOrders):
     excerpt_guide: str
     seed_namespace: str
     seed_round: int = 1
+    display_columns = ("judge_request", "citation_map", "source_profile")
 
     def __post_init__(self) -> None:
         if self.pairs_per_batch < 1 or self.seed_round < 1:
             msg = "pairs_per_batch and seed_round must be positive"
             raise ValueError(msg)
 
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], ["order_row_id", "judge_request"]
-
     def prepare_pair(self, row: dict, dataset: str) -> tuple[list[dict], bool]:
-        documents = {side: document(row, side) for side in "ab"}
+        documents, incomplete = documents_for_pair(row)
         text_a, text_b = (documents[side][0] for side in "ab")
         profile = profile_for(text_a, text_b) if self.rubric == "auto" else self.rubric
         pair_id = row.get("pair_id")
@@ -94,6 +92,7 @@ class PrepareRoutedOrders(PrepareOrders):
                 "pair_id": pair_id,
                 "source_profile": profile,
                 "display_order": order,
+                "source_truncated": incomplete,
                 "dataset": dataset,
                 "text_a": documents[order[0]][0],
                 "text_b": documents[order[1]][0],
@@ -114,7 +113,7 @@ class PrepareRoutedOrders(PrepareOrders):
             }
             for item in prepared
         ]
-        return orders, any(status.startswith("truncated") for _, status in documents.values())
+        return orders, incomplete
 
 
 def judge_column(name: str, model_alias: str) -> dd.CustomColumnConfig:
@@ -144,18 +143,21 @@ def judge_column(name: str, model_alias: str) -> dd.CustomColumnConfig:
 class CombineRoutedOrders(CombineOrders):
     """Verify the returned evidence and preserve its original source coordinates."""
 
+    audit_columns = ("judge_request", "citation_map", "source_profile")
+
     def audit_order(self, row: dict, source: dict, order: str, dataset: str) -> dict:
         request = json.loads(row["judge_request"])
         task = {
             "display_order": order,
             "dataset": dataset,
             "source_profile": row["source_profile"],
+            "source_truncated": row["source_truncated"],
             "response_format": request["response_format"],
             "seed": request["seed"],
             "citations": json.loads(row["citation_map"]),
         }
         for side, original in zip("ab", order, strict=True):
-            task[f"text_{side}"], task[f"document_{side}_completeness"] = document(source, original)
+            task[f"text_{side}"] = saved_text(source[f"text_{original}"])
         answer = row.get(self.judgment_column)
         result = summarize_order(task, answer if isinstance(answer, dict) else None)
         normalized = (

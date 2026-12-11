@@ -65,7 +65,7 @@ def bound_response_format(response_format: dict, citations: dict, row: dict) -> 
     if row["source_profile"] == "catalog_form":
         return _bind_catalog_format(response_format, citations)
     if row["source_profile"] == "separate_prose_passages":
-        return _bind_witness_schema(response_format, citations, incomplete(row))
+        return _bind_witness_schema(response_format, citations, row["source_truncated"])
     if row["source_profile"] != "single_local_edit":
         return response_format
     result = deepcopy(response_format)
@@ -85,10 +85,6 @@ def _bind_catalog_format(response_format: dict, citations: dict) -> dict:
             *(f"{role}:{sid}" for role in SUBSTANTIVE for sid in ids),
         ]
     return result
-
-
-def incomplete(item: dict) -> bool:
-    return any(item[f"document_{side}_completeness"].startswith("truncated") for side in SIDES)
 
 
 def _bind_witness_schema(response_format: dict, citations: dict, needs_review: bool) -> dict:
@@ -250,7 +246,7 @@ def audit_citations(content: str, task: dict) -> tuple[dict | None, list[str], l
     present = "".join(side for side in SIDES if additions[side])
     if reply["review"] and present:
         errors.append("review_with_directional_evidence")
-    if incomplete(task) and not reply["review"]:
+    if task["source_truncated"] and not reply["review"]:
         errors.append("decision_with_incomplete_evidence")
     if errors:
         return None, errors, []

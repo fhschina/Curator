@@ -24,6 +24,8 @@ Run the script once per strategy you want to evaluate, each with its own `--outp
 
 The single `pair.jinja` displays both full documents followed by their difference passages. For prose it groups passages by nearby matching lines and includes available counterpart excerpts. Each rubric keeps its own system instructions and model response schema. Step 4 binds the passage IDs and a per-pair seed before calling the configured Data Designer model. Set `rubric: general` in the YAML to force the general rubric. The optional positive `seed_round` (default 1) selects another matched seed for both display orders.
 
+Step 3 supplies the saved text without extraction-completeness metadata. For nonempty text without a recognized label, the prompt says `completeness not recorded` and the judge evaluates the available text. An explicit `complete` or `complete saved extraction` label confirms completeness. Empty text, a `truncated…` label, `incomplete`, or `missing` marks the pair as incomplete. Both display orders share that flag when building the response schema and checking the answer. A conclusive answer on an incomplete pair is flagged for review.
+
 After validating the original model reply, Step 4 writes the same JSON shape to `retention_decision.ab.judgment` and `retention_decision.ba.judgment`. Each contains `review` and the displayed sides `a` and `b`, each with a `reading` and an `evidence` list of `kind`, `span_id`, and `claim`. A missing or invalid reply has a null judgment and audit errors. Both replacement directions are mapped back to the original documents. Matching answers produce `yes` or `no`, opposite answers produce `order_inconsistent`, and a missing or indeterminate direction produces `unresolved`. By default Step 4 writes one result per input pair.
 
 **5. Analyze the decisions.** For `keeper_removed` pairs, Step 5 checks whether the keeper can replace the removed document. For either of the other strategies, coverage in either direction qualifies as a duplicate. The report includes unresolved pairs and display-order disagreements. The disagreements JSONL includes the evidence for manual review. Step 5 also reads previously saved judge outputs.
@@ -46,6 +48,14 @@ In the first evaluation round, the model returned these checks in its local `spa
 Step 4 verifies each cited passage against its source and copies its role, ID and claim into the common evidence JSON. It maps the second answer back to the original document order before combining the two judgments. Keeping only A would lose June 24, and keeping only B would lose June 21. Both orders agree on each direction, so the pair gets `a_can_replace_b: no` and `b_can_replace_a: no`. If the orders give opposite answers on a direction, that direction gets `order_inconsistent`.
 
 **Where Curator fits.** Step 4 uses the Curator workflow's public configuration and pipeline builders for reading pairs, running Data Designer and writing results. The tutorial inserts preparation before inference and reconciliation before the writer. Each display carries a row ID and its source columns. When inference omits a display, the judge stage joins the generated columns back to the input rows by ID. A configured score filter can also remove a display. With one surviving order, the output preserves that answer and marks both replacement directions `unresolved`. A score filter that removes both orders excludes the pair.
+
+| Routed stage | Columns read | Columns written |
+| --- | --- | --- |
+| Prepare orders | `text_a`, `text_b`, and optional `pair_id`, `document_a_completeness`, `document_b_completeness` | `order_row_id`, `source_truncated`, `judge_request`, `citation_map`, `source_profile`, and a `source__` copy of every input column |
+| Judge | `order_row_id`, `judge_request` | The configured judge column (default `judgment`) alongside the input columns |
+| Combine orders | `order_row_id`, `source_truncated`, the judge column, `judge_request`, `citation_map`, `source_profile`, and `source__` columns including both original texts | Original input columns restored by name, plus `retention_decision` |
+
+With `judges: []`, the YAML must name the routed `retention_judge`, `rubric`, `seed_namespace`, prompt and schema paths, and the excerpt guide (inline or by path). A native configuration instead lists its judges in the execution stages.
 
 The four rubrics use one Data Designer column to pass the selected response schema and the pair's seed to the model. The YAML's `seed_namespace` is part of the seed calculation, and the `c1_*` schema names travel in the model request. Both keep their original values so previously evaluated pairs produce identical requests. This workflow evaluates the first pass only.
 

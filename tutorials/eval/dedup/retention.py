@@ -73,12 +73,29 @@ def _split_passage(excerpt: str) -> Iterator[str]:
         yield excerpt[offset:]
 
 
-def document(row: dict, side: str) -> tuple[str, str]:
-    text = row[f"text_{side}"]
-    if not isinstance(text, str) or not text.strip():
-        return "", "truncated or missing extraction"
-    status = row.get(f"document_{side}_completeness")
-    return text, status if isinstance(status, str) else "complete saved extraction"
+def saved_text(value: object) -> str:
+    return value if isinstance(value, str) and value.strip() else ""
+
+
+def documents_for_pair(row: dict) -> tuple[dict[str, tuple[str, str]], bool]:
+    """Resolve extraction status once for the prompt, schema, and audit of both display orders."""
+    documents = {}
+    incomplete = False
+    for side in "ab":
+        text = saved_text(row[f"text_{side}"])
+        raw_status = row.get(f"document_{side}_completeness")
+        status = raw_status.strip().casefold() if isinstance(raw_status, str) else ""
+        if not text:
+            status = "truncated or missing extraction"
+            incomplete = True
+        elif status.startswith("truncated") or status in {"incomplete", "missing"}:
+            incomplete = True
+        elif status in {"complete", "complete saved extraction"}:
+            status = "complete saved extraction"
+        else:
+            status = "completeness not recorded"
+        documents[side] = (text, status)
+    return documents, incomplete
 
 
 @dataclass
@@ -87,15 +104,23 @@ class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     pairs_per_batch: int = 12
     name = "prepare_retention_orders"
+    display_columns = ("text_a", "text_b", "completeness_a", "completeness_b", "citation_text", "audit_passages")
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["text_a", "text_b"]
 
     def outputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], ["order_row_id", "text_a", "text_b", "completeness_a", "completeness_b", "citation_text"]
+        return ["data"], [
+            "order_row_id",
+            "source_truncated",
+            "source__text_a",
+            "source__text_b",
+            *self.display_columns,
+        ]
 
     def prepare_pair(self, row: dict, _dataset: str) -> tuple[list[dict], bool]:
-        documents = [document(row, side) for side in "ab"]
+        by_side, incomplete = documents_for_pair(row)
+        documents = [by_side["a"], by_side["b"]]
         passages = [_passages(documents[i][0], documents[1 - i][0]) for i in range(2)]
         orders = []
         for a, b in ((0, 1), (1, 0)):
@@ -114,7 +139,7 @@ class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
                     "audit_passages": json.dumps(passages, ensure_ascii=False),
                 }
             )
-        return orders, any(status.startswith("truncated") for _, status in documents)
+        return orders, incomplete
 
     def process(self, batch: DocumentBatch) -> list[DocumentBatch]:
         source = batch.to_pandas()
@@ -137,10 +162,10 @@ class PrepareOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
         return result
 
 
-def document_batch(source: DocumentBatch, records: list[dict]) -> DocumentBatch:
+def document_batch(source: DocumentBatch, records: list[dict], columns: list[str] | None = None) -> DocumentBatch:
     return DocumentBatch(
         dataset_name=source.dataset_name,
-        data=pd.DataFrame.from_records(records),
+        data=pd.DataFrame.from_records(records, columns=columns),
         _metadata=source._metadata.copy(),
         _stage_perf=list(source._stage_perf),
     )
@@ -148,6 +173,17 @@ def document_batch(source: DocumentBatch, records: list[dict]) -> DocumentBatch:
 
 class PairJudgeStage(DataDesignerStage):
     """Join generated columns to their input display IDs when inference omits a row."""
+
+    def inputs(self) -> tuple[list[str], list[str]]:
+        dependencies = {key for column in self.config_builder.get_column_configs() for key in column.required_columns}
+        _, generated = self.outputs()
+        return ["data"], ["order_row_id", *sorted(dependencies.difference(generated, {"order_row_id"}))]
+
+    def outputs(self) -> tuple[list[str], list[str]]:
+        generated = [
+            key for col in self.config_builder.get_column_configs() for key in (col.name, *col.side_effect_columns)
+        ]
+        return ["data"], generated
 
     @classmethod
     def for_stage(cls, stage: ProcessingStage) -> ProcessingStage:
@@ -162,7 +198,8 @@ class PairJudgeStage(DataDesignerStage):
         source = batch.to_pandas().set_index("order_row_id", verify_integrity=True)
         generated = result.to_pandas()
         if generated.empty:
-            missing = {col.name: None for col in self.config_builder.get_column_configs() if col.name not in source}
+            _, generated_columns = self.outputs()
+            missing = {key: None for key in generated_columns if key not in source}
             result.data = source.assign(**missing).reset_index()
             return result
         generated = generated.set_index("order_row_id", verify_integrity=True)
@@ -175,7 +212,7 @@ class PairJudgeStage(DataDesignerStage):
         return result
 
 
-def _audit(answer: dict | None, passages: list[list[str]], order: str) -> dict:
+def _audit(answer: dict | None, passages: list[list[str]], order: str, incomplete: bool) -> dict:
     citations = {
         f"{shown}{n}": quote
         for shown, original in zip("AB", order, strict=True)
@@ -204,12 +241,12 @@ def _audit(answer: dict | None, passages: list[list[str]], order: str) -> dict:
                 if not any(i.startswith(side.upper()) for i in ids & citations.keys()):
                     errors.append(f"missing_own_citation:{side}")
                 decisions[original] = "no"
-            elif score in ("covered", "routine"):
-                decisions[original] = "yes"
-            elif score == "review":
-                decisions[original] = "unresolved"
+            elif score in ("covered", "routine", "review"):
+                decisions[original] = "unresolved" if score == "review" else "yes"
             else:
                 errors.append(f"unknown_score:{side}")
+    if incomplete and any(value != "unresolved" for value in decisions.values()):
+        errors.append("decision_with_incomplete_evidence")
     return {
         "a_can_replace_b": "unresolved" if errors else decisions["b"],
         "b_can_replace_a": "unresolved" if errors else decisions["a"],
@@ -232,18 +269,27 @@ class CombineOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     judgment_column: str = "judgment"
     name = "combine_retention_orders"
+    audit_columns = ("audit_passages",)
 
     def inputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], ["order_row_id"]
+        return ["data"], [
+            "order_row_id",
+            "source_truncated",
+            "source__text_a",
+            "source__text_b",
+            self.judgment_column,
+            *self.audit_columns,
+        ]
 
     def outputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], ["retention_decision"]
+        return ["data"], ["text_a", "text_b", "retention_decision"]
 
     def audit_order(self, row: dict, _source: dict, order: str, _dataset: str) -> dict:
-        return _audit(row.get(self.judgment_column), json.loads(row["audit_passages"]), order)
+        return _audit(row.get(self.judgment_column), json.loads(row["audit_passages"]), order, row["source_truncated"])
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
-        rows = batch.to_pandas().set_index("order_row_id", verify_integrity=True).to_dict("index")
+        frame = batch.to_pandas().set_index("order_row_id", verify_integrity=True)
+        rows = frame.to_dict("index")
         records = []
         for pair_key in sorted({key.rsplit(":", 1)[0] for key in rows}):
             orders = {order: rows.pop(f"{pair_key}:{order}", None) for order in ("ab", "ba")}
@@ -270,4 +316,6 @@ class CombineOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
         if rows:
             msg = f"Unexpected display-order row IDs: {list(rows)[:2]}"
             raise ValueError(msg)
-        return document_batch(batch, records)
+        source_columns = [col.removeprefix(_SOURCE) for col in frame if col.startswith(_SOURCE)]
+        columns = list(dict.fromkeys([*source_columns, "retention_decision"]))
+        return document_batch(batch, records, columns)
