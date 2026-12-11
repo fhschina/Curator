@@ -134,7 +134,7 @@ def validate_native_judge(judge: dict) -> None:
             raise ValueError(msg)
 
 
-def _run_pipeline(workflow: LLMJudgeWorkflow, endpoint: str) -> None:
+def _run_pipeline(workflow: LLMJudgeWorkflow, endpoint: str, prepare: PrepareRoutedOrders | None) -> None:
     config = workflow.config
     name = config.get("retention_judge")
     judge_stages = []
@@ -160,23 +160,10 @@ def _run_pipeline(workflow: LLMJudgeWorkflow, endpoint: str) -> None:
         language_filter_stage=None,
         files_per_partition=workflow.files_per_partition,
     )
-    if name is not None:
-        directory = workflow.config_path.parent
-        guide = (
-            (directory / config["excerpt_guide_path"]).read_text(encoding="utf-8")
-            if "excerpt_guide_path" in config
-            else config["excerpt_guide"]
-        )
+    if prepare is not None:
         pipeline.stages = [
             pipeline.stages[0],
-            PrepareRoutedOrders(
-                rubrics=load_rubrics(config, directory),
-                rubric=config["rubric"],
-                excerpt_guide=guide,
-                seed_namespace=config["seed_namespace"],
-                seed_round=config.get("seed_round", 1),
-                pairs_per_batch=config.get("pairs_per_batch", 16),
-            ),
+            prepare,
             *(PairJudgeStage.for_stage(stage) for stage in pipeline.stages[1:-1]),
             CombineRoutedOrders(judgment_column=name),
             pipeline.stages[-1],
@@ -185,14 +172,30 @@ def _run_pipeline(workflow: LLMJudgeWorkflow, endpoint: str) -> None:
 
 
 def run_at_endpoint(workflow: LLMJudgeWorkflow, endpoint: str | None, *, ray_temp_dir: str | None = None) -> None:
-    validate_judge_config(workflow.config)
+    config = workflow.config
+    validate_judge_config(config)
+    prepare = None
+    if "retention_judge" in config:
+        directory = workflow.config_path.parent
+        prepare = PrepareRoutedOrders(
+            rubrics=load_rubrics(config, directory),
+            rubric=config["rubric"],
+            excerpt_guide=(
+                (directory / config["excerpt_guide_path"]).read_text(encoding="utf-8")
+                if "excerpt_guide_path" in config
+                else config["excerpt_guide"]
+            ),
+            seed_namespace=config["seed_namespace"],
+            seed_round=config.get("seed_round", 1),
+            pairs_per_batch=config.get("pairs_per_batch", 16),
+        )
     with ExitStack() as services:
         if ray_temp_dir is not None:
             services.enter_context(RayClient(ray_temp_dir=ray_temp_dir))
-        if not endpoint and "retention_judge" not in workflow.config:
+        if not endpoint and prepare is None:
             workflow.run()
             return
-        _run_pipeline(workflow, endpoint or services.enter_context(model_server(workflow)).endpoint)
+        _run_pipeline(workflow, endpoint or services.enter_context(model_server(workflow)).endpoint, prepare)
 
 
 def main() -> None:

@@ -27,6 +27,7 @@ import pandas as pd
 from data_designer.engine.models.clients.errors import ProviderError
 from data_designer.engine.models.utils import ChatMessage
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
+from jsonschema import Draft202012Validator
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
@@ -56,7 +57,9 @@ def load_rubrics(config: dict, directory: Path) -> dict:
         autoescape=select_autoescape(enabled_extensions=(), default_for_string=False),
     )
     template = env.get_template(system.name)
-    pair = (directory / config["prompt_path"]).read_text(encoding="utf-8")
+    pair_path = directory / config["prompt_path"]
+    pair = pair_path.read_text(encoding="utf-8")
+    env.compile(pair, name=pair_path.name, filename=str(pair_path))
     path = str(directory / config["response_format_path"])
     formats = read_json_file(path, get_fs(path))
     if formats.get("type") == "json_schema":
@@ -65,7 +68,17 @@ def load_rubrics(config: dict, directory: Path) -> dict:
             raise ValueError(msg)
         formats = {selected: formats}
     names = _PROFILES if selected == "auto" else (selected,)
-    return {name: {"system": template.render(rubric=name), "pair": pair, "schema": formats[name]} for name in names}
+    rubrics = {}
+    for name in names:
+        try:
+            response_format = formats[name]
+            schema = response_format["json_schema"]["schema"]
+        except (KeyError, TypeError) as exc:
+            msg = f"Missing response schema for rubric {name!r} in {path}"
+            raise ValueError(msg) from exc
+        Draft202012Validator.check_schema(schema)
+        rubrics[name] = {"system": template.render(rubric=name), "pair": pair, "schema": response_format}
+    return rubrics
 
 
 def saved_text(value: object) -> str:
@@ -138,7 +151,7 @@ class PrepareRoutedOrders(ProcessingStage[DocumentBatch, DocumentBatch]):
         text_a, text_b = (documents[side][0] for side in "ab")
         profile = profile_for(text_a, text_b) if self.rubric == "auto" else self.rubric
         pair_id = row.get("pair_id")
-        if pair_id is None:
+        if pd.api.types.is_scalar(pair_id) and pd.isna(pair_id):
             pair_id = hashlib.sha256(json.dumps([text_a, text_b], ensure_ascii=False).encode()).hexdigest()
         displays = [
             {
