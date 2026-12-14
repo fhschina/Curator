@@ -14,10 +14,7 @@
 
 """
 Turn the outputs of `2_run_fuzzy_dedup.py` into a labeled JSONL dataset
-of document pairs suitable for `LLMJudgeWorkflow`.
-
-Writes raw pairs only -- 4_span_alignment.py adds `semantic_diff`/`truncated`
-as a separate step.
+of document pairs for `4_run_llm_judge.py`.
 
 Example:
     python tutorials/eval/dedup/3_build_pair_dataset.py \
@@ -32,21 +29,21 @@ Example:
 from __future__ import annotations
 
 import argparse
-import glob
 import json
+from copy import copy
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-import ray
 from build_pairs.all_pairwise import build_all_pairwise_pairs, build_oversized_group_pairs
 from build_pairs.cross_group_sample import build_cross_group_sample_pairs
 from build_pairs.keeper_removed import build_keeper_removed_pairs
 from loguru import logger
 
 from nemo_curator.core.client import RayClient
+from nemo_curator.core.constants import DEFAULT_RAY_TEMP_DIR
 from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.deduplication.fuzzy.identify_duplicates import DUPLICATE_IDS_SUBDIR
 from nemo_curator.stages.deduplication.fuzzy.utils import CURATOR_FUZZY_DUPLICATE_GROUP_FIELD
 from nemo_curator.stages.deduplication.fuzzy.workflow import ID_GENERATOR_OUTPUT_FILENAME
@@ -56,60 +53,29 @@ from nemo_curator.stages.deduplication.id_generator import (
     kill_id_generator_actor,
 )
 from nemo_curator.stages.text.io.reader import JsonlReader, ParquetReader
+from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
 from nemo_curator.stages.text.io.writer import ParquetWriter
-from nemo_curator.tasks import DocumentBatch
+from nemo_curator.stages.text.modifiers import Modify
+from nemo_curator.utils.file_utils import get_all_file_paths_under
+
+if TYPE_CHECKING:
+    import ray.data
 
 _VALID_STRATEGIES = ("keeper_removed", "all_pairwise", "cross_group_sample")
 CORPUS_WITH_IDS_SUBDIR = "CorpusWithIds"
 
 
-class RenameFieldStage(ProcessingStage[DocumentBatch, DocumentBatch]):
-    def __init__(self, old_field: str, new_field: str) -> None:
-        self.old_field = old_field
-        self.new_field = new_field
-        self.name = "rename_field_stage"
-
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], [self.old_field]
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], [self.new_field]
-
-    def process(self, batch: DocumentBatch) -> DocumentBatch:
-        df = batch.to_pandas()
-        df[self.new_field] = df[self.old_field]
-        df = df.drop(columns=[self.old_field])
-        return DocumentBatch(
-            dataset_name=batch.dataset_name,
-            data=df,
-            _metadata=batch._metadata,
-            _stage_perf=batch._stage_perf,
-        )
-
-
-def _read_parquet_glob(directory: str) -> pd.DataFrame:
-    files = sorted(glob.glob(str(Path(directory) / "*.parquet")))
+def _read_parquet_glob(directory: Path) -> pd.DataFrame:
+    files = get_all_file_paths_under(str(directory), keep_extensions=".parquet")
     if not files:
         return pd.DataFrame()
-    return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
-
-
-@ray.remote
-class _RowCounter:
-    def __init__(self) -> None:
-        self._total = 0
-
-    def add(self, count: int) -> None:
-        self._total += count
-
-    def total(self) -> int:
-        return self._total
+    return ParquetReaderStage().read_data(files)
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 
-    parser.add_argument("--ray-temp-dir", default="/tmp/ray", help="Ray temporary directory.")  # noqa: S108
+    parser.add_argument("--ray-temp-dir", default=DEFAULT_RAY_TEMP_DIR, help="Ray temporary directory.")
 
     parser.add_argument("--input-path", required=True, help="Original corpus path. MUST match step 2.")
     parser.add_argument("--input-filetype", choices=["parquet", "jsonl"], default="jsonl", help="MUST match step 2.")
@@ -126,7 +92,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pair-strategy",
         choices=_VALID_STRATEGIES,
-        required=True,
+        default="keeper_removed",
         help="Run once per strategy, with a different --output-path each time.",
     )
     parser.add_argument(
@@ -142,9 +108,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pairs-per-file",
         type=int,
-        default=2000,
-        help="Max pairs per output file. Only applies to 'cross_group_sample'; "
-        "the other strategies are sharded by Ray Data instead.",
+        default=256,
+        help="Target number of pairs per JSONL file for all strategies.",
     )
 
     parser.add_argument(
@@ -154,10 +119,13 @@ def _parse_args() -> argparse.Namespace:
         help="Random pairs sampled from each 'all_pairwise' group larger than --max-group-size (0 disables).",
     )
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.pairs_per_file < 1:
+        parser.error("--pairs-per-file must be positive")
+    return args
 
 
-def main() -> None:  # noqa: C901, PLR0912, PLR0915
+def main() -> None:
     args = _parse_args()
     cache_dir = Path(args.cache_dir)
     output_dir = Path(args.output_path)
@@ -165,6 +133,21 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
         msg = f"{output_dir} is not empty. Point --output-path at a new directory or delete it first."
         raise RuntimeError(msg)
 
+    with RayClient(ray_temp_dir=args.ray_temp_dir):
+        corpus_dir = _reassign_ids(args, cache_dir)
+        paired_ds = _build_pairs(args, cache_dir, corpus_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        paired_ds.repartition(target_num_rows_per_block=args.pairs_per_file, strict=True).write_json(
+            str(output_dir), force_ascii=False
+        )
+
+    if not any(output_dir.glob("*.json*")):
+        logger.warning("No pairs were constructed. Check --pair-strategy and that duplicate groups exist.")
+    else:
+        logger.info(f"Wrote '{args.pair_strategy}' raw pairs to {output_dir}. Run 4_run_llm_judge.py next.")
+
+
+def _reassign_ids(args: argparse.Namespace, cache_dir: Path) -> Path:
     id_generator_path = str(Path(args.fuzzy_output_dir) / ID_GENERATOR_OUTPUT_FILENAME)
     logger.info(f"Re-reading corpus from {args.input_path} with ids replayed from {id_generator_path}...")
     corpus_dir = cache_dir / CORPUS_WITH_IDS_SUBDIR
@@ -188,6 +171,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
             raise RuntimeError(msg)
         logger.info(f"Reusing already-written {corpus_dir} (delete it to force a re-read).")
     else:
+        fields = [args.text_field, args.url_field]
         reassign_pipeline_stages = []
         reader_class = ParquetReader if args.input_filetype == "parquet" else JsonlReader
         reassign_pipeline_stages.append(
@@ -195,16 +179,23 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
                 file_paths=args.input_path,
                 blocksize=args.input_blocksize,
                 _assign_ids=True,
-                fields=[args.text_field, args.url_field],
+                fields=fields,
             )
         )
 
-        if args.text_field != "text":
-            reassign_pipeline_stages.append(RenameFieldStage(old_field=args.text_field, new_field="text"))
-        if args.url_field != "url":
-            reassign_pipeline_stages.append(RenameFieldStage(old_field=args.url_field, new_field="url"))
+        if fields != ["text", "url"]:
+            # Modify writes columns in sequence. Preserve the URL if writing "text" would overwrite it.
+            if args.url_field == "text":
+                url_copy = "original_url" if args.text_field != "original_url" else "source_url"
+                reassign_pipeline_stages.append(Modify(modifier_fn=copy, input_fields="text", output_fields=url_copy))
+                fields = [args.text_field, url_copy]
+            reassign_pipeline_stages.append(
+                Modify(modifier_fn=[copy, copy], input_fields=fields, output_fields=["text", "url"])
+            )
 
-        reassign_pipeline_stages.append(ParquetWriter(path=str(corpus_dir)))
+        reassign_pipeline_stages.append(
+            ParquetWriter(path=str(corpus_dir), fields=[CURATOR_DEDUP_ID_STR, "text", "url"])
+        )
 
         reassign_pipeline = Pipeline(
             name="dedup_eval_id_reassignment",
@@ -212,17 +203,11 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
             stages=reassign_pipeline_stages,
         )
 
-        reassign_client = RayClient(ray_temp_dir=args.ray_temp_dir)
-        reassign_client.start()
+        create_id_generator_actor(id_generator_path)
         try:
-            create_id_generator_actor(id_generator_path)
-            try:
-                reassign_pipeline.run()
-            finally:
-                kill_id_generator_actor()
+            reassign_pipeline.run()
         finally:
-            reassign_client.stop()
-            ray.shutdown()
+            kill_id_generator_actor()
 
         if not any(corpus_dir.glob("*.parquet")):
             msg = (
@@ -233,8 +218,12 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
 
         metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
 
+    return corpus_dir
+
+
+def _build_pairs(args: argparse.Namespace, cache_dir: Path, corpus_dir: Path) -> ray.data.Dataset:
     connected_components_dir = cache_dir / "ConnectedComponentsStage"
-    group_labels_df = _read_parquet_glob(str(connected_components_dir))
+    group_labels_df = _read_parquet_glob(connected_components_dir)
     if group_labels_df.empty:
         msg = (
             f"No group labels found under {connected_components_dir}. Either no fuzzy duplicates were found "
@@ -243,59 +232,39 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915
         raise RuntimeError(msg)
     logger.info(f"Loaded group labels for {len(group_labels_df)} documents across duplicate groups.")
 
-    removal_df = _read_parquet_glob(str(Path(args.fuzzy_output_dir) / DUPLICATE_IDS_SUBDIR))
-    removed_ids = (
-        np.unique(removal_df[CURATOR_DEDUP_ID_STR].to_numpy(dtype=np.int64))
-        if not removal_df.empty
-        else np.empty(0, dtype=np.int64)
-    )
-    logger.info(f"Loaded {len(removed_ids)} ids fuzzy dedup marked for removal.")
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     if args.pair_strategy == "cross_group_sample":
-        build_cross_group_sample_pairs(
-            args.cross_group_samples, corpus_dir, args.seed, group_labels_df, args.pairs_per_file, output_dir
-        )
-        return
+        return build_cross_group_sample_pairs(args.cross_group_samples, corpus_dir, args.seed, group_labels_df)
 
     label_ids = group_labels_df[CURATOR_DEDUP_ID_STR].to_numpy(dtype=np.int64)
     label_groups = group_labels_df[CURATOR_FUZZY_DUPLICATE_GROUP_FIELD].to_numpy(dtype=np.int64)
     sort_order = np.argsort(label_ids)
     label_ids, label_groups = label_ids[sort_order], label_groups[sort_order]
 
-    ray_client = RayClient(ray_temp_dir=args.ray_temp_dir)
-    ray_client.start()
-    try:
-        counter = _RowCounter.remote()
+    if args.pair_strategy == "keeper_removed":
+        removed_ids = _read_removed_ids(args)
+        return build_keeper_removed_pairs(label_ids, removed_ids, label_groups, corpus_dir)
 
-        if args.pair_strategy == "keeper_removed":
-            paired_ds = build_keeper_removed_pairs(label_ids, removed_ids, label_groups, corpus_dir, counter)
-        else:
-            paired_ds = build_all_pairwise_pairs(
-                label_groups, args.max_group_size, args.oversized_group_pairs, label_ids, counter, corpus_dir
-            )
+    paired_ds = build_all_pairwise_pairs(
+        label_groups, args.max_group_size, args.oversized_group_pairs, label_ids, corpus_dir
+    )
+    if args.oversized_group_pairs > 0:
+        extra = build_oversized_group_pairs(
+            label_ids, label_groups, args.max_group_size, args.seed, args.oversized_group_pairs, corpus_dir
+        )
+        if extra is not None:
+            paired_ds = paired_ds.union(extra)
+    return paired_ds
 
-        paired_ds.write_json(str(output_dir))
-        num_pairs = ray.get(counter.total.remote())
 
-        if args.pair_strategy == "all_pairwise" and args.oversized_group_pairs > 0:
-            num_pairs += build_oversized_group_pairs(
-                label_ids,
-                label_groups,
-                args.max_group_size,
-                args.seed,
-                args.oversized_group_pairs,
-                corpus_dir,
-                output_dir,
-            )
-    finally:
-        ray_client.stop()
-        ray.shutdown()
-
-    if not num_pairs:
-        logger.warning("No pairs were constructed. Check --pair-strategy and that duplicate groups exist.")
-    logger.info(f"Wrote {num_pairs} '{args.pair_strategy}' raw pairs to {output_dir}. Run 4_span_alignment.py next.")
+def _read_removed_ids(args: argparse.Namespace) -> np.ndarray:
+    removal_df = _read_parquet_glob(Path(args.fuzzy_output_dir) / DUPLICATE_IDS_SUBDIR)
+    removed_ids = (
+        np.unique(removal_df[CURATOR_DEDUP_ID_STR].to_numpy(dtype=np.int64))
+        if not removal_df.empty
+        else np.empty(0, dtype=np.int64)
+    )
+    logger.info(f"Loaded {len(removed_ids)} ids fuzzy dedup marked for removal.")
+    return removed_ids
 
 
 if __name__ == "__main__":

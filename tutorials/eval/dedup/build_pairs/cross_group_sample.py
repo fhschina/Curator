@@ -23,28 +23,31 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
-import json
 import random
 
 import pandas as pd
 import pyarrow.parquet as pq
+import ray.data
 from loguru import logger
 
 from build_pairs.utils import _DOCUMENT_COLUMNS
 from nemo_curator.stages.deduplication.fuzzy.utils import CURATOR_FUZZY_DUPLICATE_GROUP_FIELD
 from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
+from nemo_curator.utils.file_utils import get_all_file_paths_under
 
 
-def build_cross_group_sample_pairs(  # noqa: C901, PLR0913
+def build_cross_group_sample_pairs(
     cross_group_samples: int,
     corpus_dir: Path,
     seed: int,
     group_labels_df: pd.DataFrame,
-    pairs_per_file: int,
-    output_dir: Path,
-) -> None:
+) -> ray.data.Dataset:
+    if not cross_group_samples:
+        return ray.data.from_items([])
+
     sample_size = max(cross_group_samples * 10, 2000)
-    files = sorted(corpus_dir.glob("*.parquet"))
+    files = get_all_file_paths_under(str(corpus_dir), keep_extensions=".parquet")
 
     row_counts = {file: pq.ParquetFile(file).metadata.num_rows for file in files}
     total_rows = sum(row_counts.values())
@@ -56,7 +59,7 @@ def build_cross_group_sample_pairs(  # noqa: C901, PLR0913
             if count == 0:
                 continue
             file_target = max(1, round(sample_size * count / total_rows))
-            chunk = pd.read_parquet(file, columns=_DOCUMENT_COLUMNS)
+            chunk = ParquetReaderStage().read_data([file], fields=_DOCUMENT_COLUMNS)
             frames.append(chunk.sample(n=min(file_target, len(chunk)), random_state=seed + file_index))
         documents_df = pd.concat(frames, ignore_index=True)
 
@@ -94,7 +97,6 @@ def build_cross_group_sample_pairs(  # noqa: C901, PLR0913
                     "id_b": id_b,
                     "doc_id_a": doc_a.get("url"),
                     "doc_id_b": doc_b.get("url"),
-                    # 4_span_alignment.py adds semantic_diff/truncated from these before the judge sees them.
                     "text_a": doc_a.get("text"),
                     "text_b": doc_b.get("text"),
                     "pair_id": f"pair-{len(pairs):07d}",
@@ -105,19 +107,4 @@ def build_cross_group_sample_pairs(  # noqa: C901, PLR0913
                 f"Could only sample {len(pairs)}/{cross_group_samples} cross-group pairs from {len(records)} docs."
             )
 
-    if not pairs:
-        logger.warning("No pairs were constructed. Check --pair-strategy and that duplicate groups exist.")
-
-    num_files = 0
-    for shard_start in range(0, len(pairs), pairs_per_file):
-        shard = pairs[shard_start : shard_start + pairs_per_file]
-        part_file = output_dir / f"part_{num_files:05d}.jsonl"
-        with part_file.open("w", encoding="utf-8") as f:
-            for pair in shard:
-                f.write(json.dumps(pair, ensure_ascii=False, default=str) + "\n")
-        num_files += 1
-
-    logger.info(
-        f"Wrote {len(pairs)} 'cross_group_sample' raw pairs across {num_files} part file(s) to {output_dir}. "
-        "Run 4_span_alignment.py next."
-    )
+    return ray.data.from_items(pairs)

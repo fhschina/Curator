@@ -26,7 +26,7 @@ import ray.data
 from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 
 _DOCUMENT_COLUMNS = [CURATOR_DEDUP_ID_STR, "url", "text"]
-_PAIR_ROW_COLUMNS = [
+PAIR_COLUMNS = [
     "pair_type",
     "expected_duplicate",
     "group_id_a",
@@ -67,12 +67,11 @@ def _pairs_table(
         "id_b": doc_b[CURATOR_DEDUP_ID_STR],
         "doc_id_a": doc_a["url"],
         "doc_id_b": doc_b["url"],
-        # 4_span_alignment.py adds semantic_diff/truncated from these before the judge sees them.
         "text_a": doc_a["text"],
         "text_b": doc_b["text"],
         "pair_id": pair_ids,
     }
-    return pa.table(columns).select(_PAIR_ROW_COLUMNS)
+    return pa.table(columns).select(PAIR_COLUMNS)
 
 
 def _fetch_documents(corpus_dir: Path, sorted_ids: np.ndarray) -> pa.Table:
