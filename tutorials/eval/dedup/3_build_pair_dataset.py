@@ -137,8 +137,9 @@ def main() -> None:
         corpus_dir = _reassign_ids(args, cache_dir)
         paired_ds = _build_pairs(args, cache_dir, corpus_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
+        # With min_rows_per_file unset, Ray can fuse the write and recombine the repartitioned blocks.
         paired_ds.repartition(target_num_rows_per_block=args.pairs_per_file, strict=True).write_json(
-            str(output_dir), force_ascii=False
+            str(output_dir), min_rows_per_file=1, force_ascii=False
         )
 
     if not any(output_dir.glob("*.json*")):
