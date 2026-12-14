@@ -20,6 +20,9 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import pandas as pd
+from loguru import logger
+
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import DocumentBatch
@@ -27,6 +30,7 @@ from nemo_curator.utils.hash_utils import get_deterministic_hash
 
 if TYPE_CHECKING:
     import data_designer.config as dd
+    from data_designer.config.analysis.dataset_profiler import DatasetProfilerResults
     from data_designer.interface import DataDesigner
 
 
@@ -44,6 +48,10 @@ class DataDesignerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     Optional ``model_providers``: pass a list of :class:`data_designer.config.models.ModelProvider`
     to use custom or test endpoints (e.g. a mock LLM server). If None, the default DataDesigner
     providers are used.
+
+    With ``keep_failed_rows=True``, append input rows omitted by Data Designer with null
+    generated columns. Set ``row_id_column`` to a non-null ID unique within each batch
+    and retained by the generator. Errors that fail the whole batch still propagate.
     """
 
     config_builder: dd.DataDesignerConfigBuilder | None = None
@@ -53,6 +61,8 @@ class DataDesignerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     use_create: bool = False
     artifact_path: str | None = None
     resume: dd.ResumeMode | None = None
+    keep_failed_rows: bool = False
+    row_id_column: str | None = None
     data_designer: DataDesigner = field(init=False)
 
     def __post_init__(self) -> None:
@@ -68,6 +78,9 @@ class DataDesignerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
             raise ValueError(msg)
         if self.config_builder is not None and self.data_designer_config_file is not None:
             msg = "Only one of 'config_builder' or 'data_designer_config_file' can be set, not both."
+            raise ValueError(msg)
+        if self.keep_failed_rows and not self.row_id_column:
+            msg = "'row_id_column' must be set when 'keep_failed_rows' is True."
             raise ValueError(msg)
 
         # read config from file if config_builder is not set
@@ -110,6 +123,31 @@ class DataDesignerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         else:
             self.data_designer = DataDesigner()
 
+    def _row_ids(self, frame: pd.DataFrame) -> pd.Series:
+        if self.row_id_column not in frame.columns:
+            msg = f"Missing row ID column {self.row_id_column!r}"
+            raise ValueError(msg)
+        ids = frame[self.row_id_column]
+        if ids.isna().any() or not ids.is_unique:
+            msg = f"Row IDs in {self.row_id_column!r} must be non-null and unique within a batch"
+            raise ValueError(msg)
+        return ids
+
+    def _restore_dropped_rows(self, source: pd.DataFrame, generated: pd.DataFrame) -> pd.DataFrame:
+        """Append the rows of ``source`` that Data Designer dropped, with null generated columns."""
+        generated_ids = self._row_ids(generated) if len(generated) else ()
+        dropped = source[~source[self.row_id_column].isin(generated_ids)]
+        if len(generated) + len(dropped) != len(source):
+            msg = "Data Designer returned a row ID outside the input batch"
+            raise ValueError(msg)
+        if dropped.empty:
+            return generated
+        logger.warning(
+            f"Data Designer dropped {len(dropped)} of {len(source)} rows. Restoring them with null generated columns."
+        )
+        dropped = dropped.assign(**dict.fromkeys(name for name in generated.columns if name not in dropped.columns))
+        return pd.concat([generated, dropped], ignore_index=True)
+
     def _get_dataset_name(self, batch: DocumentBatch) -> str:
         source_files = batch._metadata.get("source_files")
         if source_files:
@@ -118,16 +156,28 @@ class DataDesignerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
             digest = get_deterministic_hash([batch.task_id])
         else:
             digest = get_deterministic_hash([f"{batch.dataset_name}:{batch.num_items}"])
-        safe_dataset_name = re.sub(
-            r"[^A-Za-z0-9_.-]+", "-", batch.dataset_name
-        ).strip("-.") or "dataset"
+        safe_dataset_name = re.sub(r"[^A-Za-z0-9_.-]+", "-", batch.dataset_name).strip("-.") or "dataset"
         return f"{safe_dataset_name[:80]}-{digest}"
 
     def inputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], []
+        return ["data"], [self.row_id_column] if self.keep_failed_rows and self.row_id_column else []
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
+
+    def _generate(self, batch: DocumentBatch) -> tuple[pd.DataFrame, DatasetProfilerResults | None]:
+        if self.use_create:
+            results = self.data_designer.create(
+                self.config_builder,
+                num_records=batch.num_items,
+                dataset_name=self._get_dataset_name(batch),
+                artifact_path=self.artifact_path,
+                resume=self.resume,
+            )
+            return results.load_dataset(), results.load_analysis()
+
+        preview = self.data_designer.preview(self.config_builder, num_records=batch.num_items)
+        return preview.dataset, preview.analysis
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         import data_designer.config as dd
@@ -152,8 +202,10 @@ class DataDesignerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
                 _stage_perf=batch._stage_perf,
             )
 
-        # set seed dataframe from batch
-        self.config_builder.with_seed_dataset(dd.DataFrameSeedSource(df=batch.to_pandas()))
+        source_df = batch.to_pandas()
+        if self.keep_failed_rows:
+            self._row_ids(source_df)
+        self.config_builder.with_seed_dataset(dd.DataFrameSeedSource(df=source_df))
 
         # When verbose is False, suppress NDD's logging (it logs "Preview generation in progress", etc.)
         ndd_logger = logging.getLogger("data_designer")
@@ -163,32 +215,14 @@ class DataDesignerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
         try:
             t1 = time.perf_counter()
-            if self.use_create:
-                results = self.data_designer.create(
-                    self.config_builder,
-                    num_records=num_input_records,
-                    dataset_name=self._get_dataset_name(batch),
-                    artifact_path=self.artifact_path,
-                    resume=self.resume,
-                )
-            else:
-                results = self.data_designer.preview(
-                    self.config_builder,
-                    num_records=num_input_records,
-                )
-
-            if self.use_create:
-                df = results.load_dataset()
-                analysis = results.load_analysis()
-            else:
-                df = results.dataset
-                analysis = results.analysis
-
+            df, analysis = self._generate(batch)
             ndd_running_time = time.perf_counter() - t1
         finally:
             if not self.verbose:
                 ndd_logger.setLevel(_old_ndd_level)
 
+        if self.keep_failed_rows:
+            df = self._restore_dropped_rows(source_df, df)
         num_output_records = len(df)
 
         # Token metrics from NDD stats analysis

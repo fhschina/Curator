@@ -147,9 +147,7 @@ class TestBaseDataDesignerStage:
         )
         stage.setup()
 
-        output_df = pd.DataFrame(
-            [{"text": "hello", "generated": "world"}]
-        )
+        output_df = pd.DataFrame([{"text": "hello", "generated": "world"}])
 
         create_results = MagicMock()
         create_results.load_dataset.return_value = output_df
@@ -158,9 +156,7 @@ class TestBaseDataDesignerStage:
         stage.data_designer.create = MagicMock(
             return_value=create_results,
         )
-        stage.data_designer.preview = MagicMock(
-            side_effect=AssertionError("preview() must not be called")
-        )
+        stage.data_designer.preview = MagicMock(side_effect=AssertionError("preview() must not be called"))
 
         batch = DocumentBatch(
             data=pd.DataFrame([{"text": "hello"}]),
@@ -296,7 +292,6 @@ class TestBaseDataDesignerStage:
         )
 
         assert stage._get_dataset_name(batch).startswith("dataset-")
-
 
     def test_properties(self) -> None:
         """Stage name, default resources, and inputs/outputs."""
@@ -454,6 +449,38 @@ class TestBaseDataDesignerStage:
         assert "ndd_running_time" in stage._custom_metrics
         assert stage._custom_metrics["num_input_records"] == 2.0
         assert stage._custom_metrics["num_output_records"] == 3.0
+
+    def test_keep_failed_rows_requires_row_id_column(self) -> None:
+        with pytest.raises(ValueError, match="'row_id_column' must be set"):
+            DataDesignerStage(config_builder=_minimal_config_builder(), keep_failed_rows=True)
+
+    @pytest.mark.parametrize("ids", [[1, 1], [1, None]])
+    def test_keep_failed_rows_rejects_ambiguous_ids(self, ids: list[int | None]) -> None:
+        stage = DataDesignerStage(config_builder=_minimal_config_builder(), keep_failed_rows=True, row_id_column="id")
+        with pytest.raises(ValueError, match="non-null and unique"):
+            stage.process(DocumentBatch(data=pd.DataFrame({"id": ids}), dataset_name="ds"))
+
+    @pytest.mark.parametrize("keep_failed_rows", [False, True])
+    def test_process_recovers_omitted_seed_rows_by_id(self, keep_failed_rows: bool) -> None:
+        @dd.custom_column_generator(required_columns=["text"])
+        def uppercase(row: dict) -> dict:
+            if row["text"] == "b":
+                msg = "Cannot generate this record"
+                raise ValueError(msg)
+            return {**row, "generated": row["text"].upper()}
+
+        builder = _minimal_config_builder()
+        builder.add_column(dd.CustomColumnConfig(name="generated", generator_function=uppercase))
+        stage = DataDesignerStage(config_builder=builder, keep_failed_rows=keep_failed_rows, row_id_column="id")
+        source = pd.DataFrame({"id": [3, 1, 2], "text": ["a", "b", "c"]})
+        out = stage.process(DocumentBatch(data=source, dataset_name="ds")).data.set_index("id")
+
+        assert out["generated"].dropna().to_dict() == {3: "A", 2: "C"}
+        if keep_failed_rows:
+            assert out["text"].to_dict() == {3: "a", 1: "b", 2: "c"}
+            assert pd.isna(out.loc[1, "generated"])
+        else:
+            assert 1 not in out.index
 
     def test_process_with_mock_llm_endpoint(self, httpserver: pytest_httpserver.HTTPServer) -> None:
         """Run process() against a fake HTTP LLM endpoint (OpenAI-style) instead of mocking preview()."""
