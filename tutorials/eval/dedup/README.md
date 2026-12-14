@@ -23,7 +23,7 @@ python "$DEMO/5_analyze_results.py" \
 
 Open a JSONL file under `judged_pairs/` and look at `retention_decision.a_can_replace_b`. A `no` means the judge found information in B that A would lose. In this example, check whether the cited passages under `ab` and `ba` identify the two dates. [Step 5](5_analyze_results.py) writes conclusive disagreements to `disagreements.jsonl` for inspection.
 
-To try your own pairs, point `--input-path` at a directory of JSONL files with the [same fields](example_pairs/pairs.jsonl). Use fresh output directories and absolute paths visible to every Ray worker. Step 4 reads a file at a time and splits the rows before preparing prompts. Use `--pairs-per-batch` to limit the number of pairs per Data Designer batch (default 16). The writer produces one output file per batch.
+To try your own pairs, point `--input-path` at a directory of JSONL files with the [same fields](example_pairs/pairs.jsonl). Use fresh output directories and absolute paths visible to every Ray worker. Step 4 reads each file as one Data Designer batch and writes one output file per batch. If you supply your own files, split large files before running Step 4.
 
 ## Follow the pair through Curator
 
@@ -31,7 +31,7 @@ To try your own pairs, point `--input-path` at a directory of JSONL files with t
 
 | Stage | What it does for the two notices |
 | --- | --- |
-| `JsonlReader` and `AddId` | Read the pair and assign a unique row ID even if the same pair occurs twice. |
+| `JsonlReader` and `AddId` | Read one file per task and assign a unique row ID even if the same pair occurs twice. |
 | `Modify` | Align the texts once. One changed line selects the `single_local_edit` rubric. Prepare both displays with the same seed. |
 | `DataDesignerStage` for AB | Show June 21 first and June 24 second. Save the answer and finish reason in `ab`. |
 | `DataDesignerStage` for BA | Show June 24 first and June 21 second. Save the answer and finish reason in `ba`. |
@@ -105,7 +105,9 @@ python "$DEMO/3_build_pair_dataset.py" \
   --fuzzy-output-dir "$OUT/fuzzy_ids" --output-path "$OUT/pairs"
 ```
 
-[Step 1](1_data_prep.py) uses `CommonCrawlDownloadExtractStage`. [Step 2](2_run_fuzzy_dedup.py) runs `FuzzyDeduplicationWorkflow(perform_removal=False)` so the original documents remain available. [Step 3](3_build_pair_dataset.py) joins the text to the group labels and uses Ray Data to write JSON Lines in parallel. Ray uses the `.json` extension for these files. The default `--pairs-per-file` targets 256 pairs per file, independently of the judge batch size. Use `"$OUT/pairs"` as the input to Step 4.
+[Step 1](1_data_prep.py) uses `CommonCrawlDownloadExtractStage`. [Step 2](2_run_fuzzy_dedup.py) runs `FuzzyDeduplicationWorkflow(perform_removal=False)` so the original documents remain available. [Step 3](3_build_pair_dataset.py) joins the text to the group labels and uses Ray Data to write JSON Lines in parallel. Ray uses the `.json` extension for these files. Use `"$OUT/pairs"` as the input to Step 4.
+
+Step 3 writes 16 pairs per file by default. The last file may contain fewer pairs. Each file becomes one judge batch in Step 4, so tune the batch size with `--pairs-per-file` in Step 3.
 
 | Step 3 `--pair-strategy` | Pairs to audit | `expected_duplicate` |
 | --- | --- | --- |

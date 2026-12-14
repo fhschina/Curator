@@ -45,7 +45,6 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--input-path", required=True, help="Directory of Step 3 JSONL pairs.")
     parser.add_argument("--output-path", required=True, help="Directory for judged pairs.")
     parser.add_argument("--output-format", default="jsonl", choices=("jsonl", "parquet"))
-    parser.add_argument("--pairs-per-batch", type=int, default=16, help="Maximum pairs in each judge task.")
     parser.add_argument("--endpoint", help="Existing OpenAI-compatible endpoint ending in /v1.")
     parser.add_argument("--judge-config", type=Path, default=CONFIG_DIR / "fuzzy_pair_judge.yaml")
     parser.add_argument("--checkpoint-path", help="Curator checkpoint directory.")
@@ -84,7 +83,7 @@ def judge_stage(config_path: Path, endpoint: str, model: dict, stage: dict, rubr
 
 def main() -> None:
     args = _parse_args()
-    reader = JsonlReader(file_paths=args.input_path, files_per_partition=1, max_batch_rows=args.pairs_per_batch)
+    reader = JsonlReader(file_paths=args.input_path, files_per_partition=1)
     config = yaml.safe_load(args.judge_config.read_text(encoding="utf-8"))
     model = config["models"][0]
     stages = config["execution"]["stages"]

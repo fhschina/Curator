@@ -108,8 +108,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pairs-per-file",
         type=int,
-        default=256,
-        help="Target number of pairs per JSONL file for all strategies.",
+        default=16,
+        help="Pairs per JSONL file. Step 4 processes each file as one judge batch.",
     )
 
     parser.add_argument(
