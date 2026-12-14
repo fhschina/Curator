@@ -51,6 +51,39 @@ def file_group_tasks(sample_jsonl_files: list[str]) -> list[FileGroupTask]:
 class TestJsonlReaderWithoutIdGenerator:
     """Test JSONL reader without ID generation."""
 
+    @pytest.mark.parametrize("engine", ["pyarrow_direct", "pandas"])
+    def test_limit_rows_in_file_group(self, sample_jsonl_files: list[str], engine: str) -> None:
+        reader = JsonlReader(
+            file_paths=sample_jsonl_files, files_per_partition=3, max_batch_rows=4, read_kwargs={"engine": engine}
+        )
+        partition, read = reader.decompose()
+        tasks = partition.process(EmptyTask())
+        assert len(tasks) == 1
+        batches = read.process_batch(tasks)
+        assert [batch.num_items for batch in batches] == [4, 2]
+        assert [text for batch in batches for text in batch.to_pandas()["text"]] == [
+            f"Doc {i}-{j}" for i in range(3) for j in (1, 2)
+        ]
+        assert all(batch._metadata["source_files"] == tasks[0].data for batch in batches)
+        assert read.ray_stage_spec()["is_fanout_stage"]
+
+    def test_single_file_batch_boundaries(self, tmp_path: Path) -> None:
+        path = tmp_path / "records.jsonl"
+        pd.DataFrame({"id": range(33)}).to_json(path, orient="records", lines=True)
+        task = FileGroupTask(dataset_name="test", data=[str(path)])
+        assert not JsonlReaderStage().is_fanout_stage()
+        assert JsonlReaderStage(max_batch_rows=33).process(task).num_items == 33
+        batches = JsonlReaderStage(max_batch_rows=16).process_batch([task])
+        assert [batch.num_items for batch in batches] == [16, 16, 1]
+        assert [i for batch in batches for i in batch.to_pandas()["id"]] == list(range(33))
+
+    @pytest.mark.parametrize("limit", [0, -1, 1.5, True])
+    def test_invalid_row_limit(self, tmp_path: Path, limit: float) -> None:
+        with pytest.raises(ValueError, match="max_batch_rows"):
+            JsonlReader(file_paths=str(tmp_path), max_batch_rows=limit)
+        with pytest.raises(ValueError, match="max_batch_rows"):
+            JsonlReaderStage(max_batch_rows=limit)
+
     def test_processing_without_ids(self, file_group_tasks: list[FileGroupTask]) -> None:
         """Test processing without ID generation."""
         for task in file_group_tasks:
@@ -280,6 +313,16 @@ class TestJsonlReaderWithoutIdGenerator:
 
 class TestJsonlReaderWithIdGenerator:
     """Test JSONL reader with ID generation."""
+
+    @pytest.mark.usefixtures("ray_client_with_id_generator")
+    def test_ids_survive_a_different_batch_limit(self, sample_jsonl_files: list[str]) -> None:
+        task = FileGroupTask(dataset_name="test", data=sample_jsonl_files)
+        generate = JsonlReaderStage(_generate_ids=True, max_batch_rows=2)
+        replay = JsonlReaderStage(_assign_ids=True, max_batch_rows=4)
+        for reader in (generate, replay):
+            reader.setup()
+            batches = reader.process_batch([task])
+            assert [i for batch in batches for i in batch.to_pandas()[CURATOR_DEDUP_ID_STR]] == list(range(6))
 
     @pytest.mark.usefixtures("ray_client_with_id_generator")
     @pytest.mark.parametrize(

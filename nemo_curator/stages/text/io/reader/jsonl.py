@@ -21,9 +21,10 @@ import pyarrow as pa
 import pyarrow.json as paj
 from loguru import logger
 
+from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import CompositeStage
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
-from nemo_curator.tasks import DocumentBatch, EmptyTask
+from nemo_curator.tasks import DocumentBatch, EmptyTask, FileGroupTask
 from nemo_curator.utils.client_utils import is_remote_url
 from nemo_curator.utils.file_utils import FILETYPE_TO_DEFAULT_EXTENSIONS, pandas_select_columns
 
@@ -37,7 +38,12 @@ DEFAULT_PYARROW_BLOCK_SIZE = 8 * 1024 * 1024
 DEFAULT_PYARROW_MAX_BLOCK_SIZE = 256 * 1024 * 1024
 
 
-def _validate_jsonl_read_kwargs(read_kwargs: dict[str, Any] | None) -> None:
+def _validate_jsonl_options(read_kwargs: dict[str, Any] | None, max_batch_rows: int | None) -> None:
+    if max_batch_rows is not None and (
+        not isinstance(max_batch_rows, int) or isinstance(max_batch_rows, bool) or max_batch_rows < 1
+    ):
+        msg = "max_batch_rows must be a positive integer"
+        raise ValueError(msg)
     if read_kwargs is not None and read_kwargs.get("lines", True) is False:
         msg = "JsonlReader only supports lines=True"
         raise RuntimeError(msg)
@@ -168,6 +174,7 @@ class JsonlReaderStage(BaseFileReader):
         read_kwargs (dict[str, Any], optional): Reader options. ``engine="pyarrow_direct"``
             uses the direct PyArrow reader; all other engines, including ``"pyarrow"``,
             are passed to ``pd.read_json``. Defaults to {}.
+        max_batch_rows: Maximum rows per output DocumentBatch. The reader loads the file group before splitting it.
         _generate_ids (bool): Whether to generate monotonically increasing IDs across all files.
             This uses IdGenerator actor, which needs to be instantiated before using this stage.
             This can be slow, so it is recommended to use AddId stage instead, unless monotonically increasing IDs
@@ -179,10 +186,35 @@ class JsonlReaderStage(BaseFileReader):
     """
 
     name: str = "jsonl_reader"
+    max_batch_rows: int | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        _validate_jsonl_read_kwargs(self.read_kwargs)
+        _validate_jsonl_options(self.read_kwargs, self.max_batch_rows)
+
+    def is_fanout_stage(self) -> bool:
+        return self.max_batch_rows is not None
+
+    def ray_stage_spec(self) -> dict[str, Any]:
+        spec = super().ray_stage_spec()
+        if self.is_fanout_stage():
+            spec[RayStageSpecKeys.IS_FANOUT_STAGE] = True
+        return spec
+
+    def process(self, task: FileGroupTask) -> DocumentBatch | list[DocumentBatch]:
+        """Keep IDs relative to the original file group, then split the rows into downstream tasks."""
+        batch = super().process(task)
+        limit = self.max_batch_rows
+        if limit is None or batch.num_items <= limit:
+            return batch
+        parts = []
+        for start in range(0, batch.num_items, limit):
+            if isinstance(batch.data, pa.Table):
+                data = batch.data.slice(start, limit)
+            else:
+                data = batch.data.iloc[start : start + limit].reset_index(drop=True)
+            parts.append(DocumentBatch(dataset_name=batch.dataset_name, data=data, _metadata=batch._metadata.copy()))
+        return parts
 
     def read_data(
         self,
@@ -217,6 +249,7 @@ class JsonlReader(CompositeStage[EmptyTask, DocumentBatch]):
             PyArrow reader when ``engine="pyarrow_direct"``.
         task_type: Output task modality. Only ``"document"`` is supported.
         file_extensions: File extensions considered during partitioning.
+        max_batch_rows: Limit rows per downstream task after reading each file group.
         _generate_ids: Generate stable, monotonically increasing document IDs.
         _assign_ids: Assign IDs previously registered for the same reader task.
     """
@@ -231,11 +264,12 @@ class JsonlReader(CompositeStage[EmptyTask, DocumentBatch]):
     _generate_ids: bool = False
     _assign_ids: bool = False
     name: str = "jsonl_reader"
+    max_batch_rows: int | None = None
 
     def __post_init__(self):
         """Initialize parent class after dataclass initialization."""
         super().__init__()
-        _validate_jsonl_read_kwargs(self.read_kwargs)
+        _validate_jsonl_options(self.read_kwargs, self.max_batch_rows)
         if self.read_kwargs is not None:
             self.storage_options = self.read_kwargs.get("storage_options", {})
 
@@ -257,6 +291,7 @@ class JsonlReader(CompositeStage[EmptyTask, DocumentBatch]):
             ),
             JsonlReaderStage(
                 fields=self.fields,
+                max_batch_rows=self.max_batch_rows,
                 read_kwargs=(self.read_kwargs or {}),
                 _generate_ids=self._generate_ids,
                 _assign_ids=self._assign_ids,
