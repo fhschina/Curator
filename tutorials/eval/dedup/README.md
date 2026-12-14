@@ -1,86 +1,127 @@
-# Fuzzy dedup evaluation example
+# Audit fuzzy deduplication with NeMo Curator
 
-Fuzzy deduplication groups near-duplicate documents and picks one "keeper" per group, removing the rest. This example checks whether those decisions were actually correct, by having an LLM judge look at the pairs of documents fuzzy dedup grouped together (and some it didn't) and render its own verdict on whether they're really duplicates. It doesn't change fuzzy dedup itself -- it's a way to audit and spot-check the decisions a completed fuzzy dedup run already made.
+Can the document Curator keeps replace the one it would remove? In the [example pair](example_pairs/pairs.jsonl), two exhibition notices differ by one date. The keeper says June 21. The removal candidate says June 24. The audit checks whether dropping the second notice would lose information.
 
-This workflow has been tested at the 100 million document scale, and the judge config in `judge_config/` was tuned on 8xH100 nodes. The LLM judge is an automated opinion, not ground truth: treat disagreements between the judge and fuzzy dedup as things to look into, not proven errors.
+## Try one pair
 
-## Pipeline
-
-The example is six standalone scripts, run in order. Each also has a full example invocation and flag reference in its own docstring.
-
-**1. `1_data_prep.py`** downloads and extracts a Common Crawl sample with jusText. This just gets you a realistic corpus to run fuzzy dedup against -- Common Crawl pages are full of real near-duplicate content (cookie notices, legal boilerplate, syndicated articles), which is exactly the kind of thing this eval is meant to check.
-
-**2. `2_run_fuzzy_dedup.py`** runs `FuzzyDeduplicationWorkflow` in identification-only mode: it groups near-duplicate documents and decides which one to keep in each group, but doesn't actually delete anything. Its output -- duplicate groups and removal decisions -- is what the rest of the pipeline evaluates.
-
-**3. `3_build_pair_dataset.py`** turns fuzzy dedup's output into a dataset of document *pairs*, since that's the unit the LLM judge reasons about ("are these two documents duplicates?") rather than whole groups. Pick one of three `--pair-strategy` values depending on what you want to check:
-
-- `keeper_removed` -- pairs the document fuzzy dedup kept with each document it removed from that group. This is the core check: "was this removal decision correct?"
-- `all_pairwise` -- pairs every document in a group with every other document in that group, including removed-vs-removed pairs `keeper_removed` skips. More expensive, but also catches cases where fuzzy dedup grouped two documents together that shouldn't have been in the same group at all. Groups larger than `--max-group-size` (default 200) are not expanded to every pair; instead `--oversized-group-pairs` (default 50) random pairs are sampled from each.
-- `cross_group_sample` -- samples pairs of documents from *different* groups, i.e. pairs fuzzy dedup did **not** treat as duplicates. This checks the opposite failure mode: documents that should have been grouped together but weren't (missed duplicates).
-
-Run the script once per strategy you want to evaluate, each with its own `--output-path`. Every pair is labeled `expected_duplicate=true` (for `keeper_removed`/`all_pairwise`) or `false` (for `cross_group_sample`) -- this is fuzzy dedup's original decision, and step 6 later checks the judge's verdict against it.
-
-**4. `4_span_alignment.py`** is where the pairs get prepped for judging. The judge is only shown a limited amount of text per document (6000 characters, matching the judge's context window), and rather than hand it two long, mostly-identical blobs of text and hope it spots the difference, this step runs a text diff (`difflib`) between each pair and breaks the visible text into labeled spans: `SHARED` (text common to both), `A_ONLY` (only in document A), and `B_ONLY` (only in document B). That span breakdown -- not the raw text -- is what actually gets rendered into the judge's prompt, so the judge's job becomes "look at what's different" instead of "read two documents and find what's different." If a document had to be cut off to fit the 6000-character limit, the pair is flagged `truncated`, since a difference could be hiding in the part the judge never saw. Keep the judge's `max_model_len` in mind when tuning this: the rendered span packet (which repeats shared text and pads each difference with context), the system prompt, and `max_tokens` must all fit in it, and non-Latin or code-heavy text uses far more tokens per character. If the server rejects prompts as exceeding the context length, lower `--max-visible-chars` (and, if needed, `--span-context-chars`, `--max-span-chunk-chars`, or `--max-spans-per-kind`) and rerun this step.
-
-**5. `5_run_llm_judge.py`** is the actual evaluation step, and the main point of this example: it runs `LLMJudgeWorkflow` to have a locally-served LLM judge each pair against the rubric in `judge_config/fuzzy_pair_judge.yaml`. For each pair, the judge scores several rubric fields (e.g. `relation_type` -- is this pair `exact`, `near_surface`, `containment`, `version_related`, `unrelated`, etc. -- plus supporting fields like `material_difference` and `confidence_tier`) and returns its reasoning for each. `relation_type` is the main verdict step 6 evaluates. Before running this step, edit `judge_config/fuzzy_pair_judge.yaml`: set `models[0].model` to a local model path or HF repo id, and size `num_replicas`/`tensor_parallel_size` to the GPUs you have available. `LLMJudgeWorkflow` only supports locally-served models -- there's no hosted-inference-API backend.
-
-**6. `6_analyze_results.py`** is where you actually find out how fuzzy dedup did. It takes the judge's `relation_type` verdicts and buckets them into duplicate / not_duplicate / unresolved, then compares that against each pair's `expected_duplicate` label from step 3 to compute a disagreement rate per pairing strategy -- e.g. what fraction of `keeper_removed` pairs the judge thinks *aren't* actually duplicates (candidate wrong removals). It writes every disagreeing pair to a JSONL file for manual review, since a disagreement is a signal to look at the pair yourself, not a confirmed fuzzy-dedup error.
-
-Before bucketing, this step also overrides the judge's `relation_type` in two cases where it's checkable independently of the judge's opinion, rather than trusting a wrong call: (1) if step 4's span packet is untruncated and `COMPLETE` with zero `A_ONLY`/`B_ONLY` spans, the visible text on both sides is objectively identical, so `relation_type` is forced to `exact` even if the judge said something else (e.g. `near_surface`); (2) if the judge returned `containment` for a pair that violates one of containment's own rubric preconditions (a content-profile mismatch between the two sides, both sides being `non_main_only`, or no verified shared basis), it's reclassified to `related_non_duplicate` instead, since an uncorrected wrong `containment` call would otherwise inflate the duplicate count. Both corrections are logged with a count, and corrected rows are flagged in the disagreements output (`relation_type_corrected` / `relation_type_containment_corrected`) so you can see exactly which ones were overridden.
-
-**Prerequisites:** step 1 needs network access to Common Crawl; steps 2-3 need the GPU stages (RAPIDS/cuGraph) that `FuzzyDeduplicationWorkflow` normally uses for MinHash/LSH/connected components; step 4 is CPU-only; step 5 needs GPU(s) to serve the judge model.
-
-## Quick start
+Run from the repository root with [Curator installed from this checkout](../../../fern/versions/main/pages/get-started/installation.mdx) and the `sdg_cpu` extra for Data Designer. Use an OpenAI-compatible endpoint that supports JSON Schema and request seeds without requiring an API key. Set the URL below and, if needed, change `models[0].model` in the [judge config](judge_config/fuzzy_pair_judge.yaml) to the ID served by your endpoint.
 
 ```bash
-# Step 1: download & extract a Common Crawl sample.
-python tutorials/eval/dedup/1_data_prep.py \
-  --download-dir output/dedup_eval/cc_warcs \
-  --output-path output/dedup_eval/raw_corpus
+DEMO="$PWD/tutorials/eval/dedup"
+OUT="$PWD/output/dedup_eval"
+JUDGE_ENDPOINT=http://localhost:8000/v1
 
-# Step 2: fuzzy dedup identification.
-python tutorials/eval/dedup/2_run_fuzzy_dedup.py \
-  --input-path output/dedup_eval/raw_corpus \
-  --input-filetype jsonl \
-  --cache-dir output/dedup_eval/fuzzy_cache \
-  --output-dir output/dedup_eval/fuzzy_ids
+python "$DEMO/4_run_llm_judge.py" \
+  --endpoint "$JUDGE_ENDPOINT" \
+  --input-path "$DEMO/example_pairs" \
+  --output-path "$OUT/judged_pairs"
 
-# Step 3: build the labeled pair dataset. Choose one --pair-strategy (see
-# above), and make sure --input-path/--input-filetype/--input-blocksize
-# match step 2 exactly.
-python tutorials/eval/dedup/3_build_pair_dataset.py \
-  --input-path output/dedup_eval/raw_corpus \
-  --input-filetype jsonl \
-  --cache-dir output/dedup_eval/fuzzy_cache \
-  --fuzzy-output-dir output/dedup_eval/fuzzy_ids \
-  --output-path output/dedup_eval/keeper_removed_pairs_raw \
-  --pair-strategy keeper_removed
-
-# Step 4: add span-alignment evidence to each pair.
-python tutorials/eval/dedup/4_span_alignment.py \
-  --input-path output/dedup_eval/keeper_removed_pairs_raw \
-  --output-path output/dedup_eval/keeper_removed_pairs
-
-# Step 5: judge each pair. First edit judge_config/fuzzy_pair_judge.yaml --
-# set models[0].model to a local model path or HF repo id, and size
-# num_replicas/tensor_parallel_size to your GPUs.
-python tutorials/eval/dedup/5_run_llm_judge.py \
-  --input-path output/dedup_eval/keeper_removed_pairs \
-  --output-path output/dedup_eval/judged_pairs
-
-# Step 6: summarize the results, and write disagreeing pairs out for
-# manual review.
-python tutorials/eval/dedup/6_analyze_results.py \
-  --judge-output-path output/dedup_eval/judged_pairs \
-  --disagreements-output output/dedup_eval/disagreements.jsonl
+python "$DEMO/5_analyze_results.py" \
+  --judge-output-path "$OUT/judged_pairs" \
+  --disagreements-output "$OUT/disagreements.jsonl"
 ```
 
-## Files
+Open a JSONL file under `judged_pairs/` and look at `retention_decision.a_can_replace_b`. A `no` means the judge found information in B that A would lose. In this example, check whether the cited passages under `ab` and `ba` identify the two dates. [Step 5](5_analyze_results.py) writes conclusive disagreements to `disagreements.jsonl` for inspection.
 
-- `1_data_prep.py` -- downloads and extracts a Common Crawl sample with jusText.
-- `2_run_fuzzy_dedup.py` -- runs `FuzzyDeduplicationWorkflow(perform_removal=False)`.
-- `3_build_pair_dataset.py` -- builds labeled document pairs from fuzzy dedup's groups and removal decisions, using the per-strategy code in `build_pairs/`.
-- `4_span_alignment.py` -- diffs each pair's visible text into `SHARED`/`A_ONLY`/`B_ONLY` spans for the judge.
-- `judge_config/fuzzy_pair_judge.yaml`, `judge_config/system.jinja`, `judge_config/pair.jinja` -- the LLM judge config for step 5, a semantic-retention rubric.
-- `5_run_llm_judge.py` -- runs `LLMJudgeWorkflow` over the span-aligned pairs using this example's judge config.
-- `6_analyze_results.py` -- buckets the judge's verdicts and reports disagreement rates against fuzzy dedup's decisions.
+To try your own pairs, point `--input-path` at a directory of JSONL files with the [same fields](example_pairs/pairs.jsonl). Use fresh output directories and absolute paths visible to every Ray worker. Step 4 reads a file at a time and splits the rows before preparing prompts. Use `--pairs-per-batch` to limit the number of pairs per Data Designer batch (default 16). The writer produces one output file per batch.
+
+## Follow the pair through Curator
+
+[Step 4](4_run_llm_judge.py) builds a single `Pipeline` from Curator stages. The pair stays on one row throughout.
+
+| Stage | What it does for the two notices |
+| --- | --- |
+| `JsonlReader` and `AddId` | Read the pair and assign a unique row ID even if the same pair occurs twice. |
+| `Modify` | Align the texts once. One changed line selects the `single_local_edit` rubric. Prepare both displays with the same seed. |
+| `DataDesignerStage` for AB | Show June 21 first and June 24 second. Save the answer and finish reason in `ab`. |
+| `DataDesignerStage` for BA | Show June 24 first and June 21 second. Save the answer and finish reason in `ba`. |
+| `Modify` | Verify cited passages, map both answers to the original A and B, and reconcile each replacement direction. |
+| `JsonlWriter` or `ParquetWriter` | Write the input fields and `retention_decision`. Use `--output-format parquet` for Parquet. |
+
+The [alignment](content_retention/alignment.py) selects one rubric for both displays. All four rubrics use the same [pair template](judge_config/pair.jinja).
+
+- [General](judge_config/general.jinja) asks what each document contributes.
+- [Local edit](judge_config/single_local_edit.jinja) checks each changed passage.
+- [Catalog or form](judge_config/catalog_form.jinja) distinguishes routine fields from substantive changes.
+- [Separate prose passages](judge_config/separate_prose_passages.jinja) checks coverage across passages.
+
+Curator's `build_config_builder` configures the model and provider. Step 4 adds a [custom Data Designer column](content_retention/routed.py) for each display because the seed varies by pair and the response schema must allow only that display's citation IDs. The [evidence check](content_retention/evidence.py) uses the same IDs to validate the reply. With `keep_failed_rows=True`, Curator restores a dropped row by `pair_row_id` and preserves the other display's answer.
+
+In the [judge config](judge_config/fuzzy_pair_judge.yaml), `execution.stages` sets eight workers per display. Ray Data can fuse the stages into one pool. `max_parallel_requests` limits requests per model client. To repeat the evaluation with fresh seeds, set `seed_round` to another positive integer. The default is 1.
+
+### How Step 4 keeps the evidence with each answer
+
+The intermediate `orders` dictionary groups both prompts and their citation lists with the pair's seed and rubric. The number of passages varies by pair. Nested lists keep one row per pair without a column for every possible citation.
+
+The writer saves the input fields and `retention_decision`. Read both replacement directions directly from that object, then inspect `ab` or `ba` for the corresponding judgment and cited passages. Parsing the JSONL row once gives you all those fields.
+
+The judge uses `acompletion()` to check `finish_reason`. A reply cut short by a token limit can still be valid JSON. Step 4 treats any finish reason other than `stop` as unresolved. In Data Designer 1.0.1, `agenerate()` omits this field, and `acompletion()` expects messages with `to_dict()` and `replay_data`. [`TextMessage`](content_retention/routed.py) supplies both for plain text without importing Data Designer's internal message class.
+
+### When a covered passage changes the decision
+
+The `single_local_edit` rubric applies one additional [retention rule](content_retention/evidence.py). Even when the model labels a passage `covered`, Step 4 keeps it as evidence to retain that document if all of the following hold.
+
+- The model returned `review: false` and that document has no retained evidence yet.
+- The passage contains sentence-ending punctuation and does not start with `#` after trimming whitespace.
+- At least 90% of its letters belong to one recognized writing system, with at least 35 letters for Latin or 12 for another recognized script.
+- The other document has no letters in that writing system and meets the letter minimum for a different one.
+
+The model's `covered` label stays in `judgment`. Look for `body_script_coverage:<span_id>:<script>` in that display's `primary_evidence.audit_notes` to see when the rule affected the decision.
+
+## Read the report
+
+[Step 5](5_analyze_results.py) counts each pair once within its `pair_type`. AB and BA are two displays of the same pair. Step 4 maps both answers back to the original documents and reconciles each replacement direction separately.
+
+| Pair type | `duplicate` | `not_duplicate` |
+| --- | --- | --- |
+| `keeper_removed` | A (the keeper) can replace B | A cannot replace B |
+| `all_pairwise`, `cross_group_sample` | At least one direction is `yes` | Both directions are `no` |
+
+For example, a `keeper_removed` pair with `a_can_replace_b: no` and `b_can_replace_a: order_inconsistent` counts as `not_duplicate`. Only the keeper's ability to replace the removal candidate matters.
+
+If neither verdict applies, the pair needs review (`order_inconsistent` or `unresolved`). Blank or null text on either side always sends a pair to review (`source_truncated: true`). Step 5 counts it in `num_truncated` and excludes it from the `decision_*` counts.
+
+- **Review rate** is `num_for_review / num_pairs`. All remaining pairs count toward `num_decided`.
+- **Disagreement rate** is `num_disagreements / num_decided`, or `NaN` if no pairs were decided. For pairs Step 3 labeled as duplicates, the report shows `judge_says_not_duplicate_rate`. For cross-group samples it shows `judge_says_duplicate_rate`.
+
+For example, if two of four pairs need review and one of the two decided pairs disagrees with `expected_duplicate`, both rates are 50%. Only that disagreement goes to `disagreements.jsonl`. Inspect its evidence before treating it as a deduplication error.
+
+## Build pairs from Common Crawl
+
+To create a dataset like the example, use a GPU environment with the `text_cuda12` extra and network access. Run these commands from the repository root. Steps 2 and 3 must read the same corpus with the same file type and block size so Curator can replay the document IDs.
+
+```bash
+DEMO="$PWD/tutorials/eval/dedup"
+OUT="$PWD/output/dedup_eval"
+
+python "$DEMO/1_data_prep.py" \
+  --download-dir "$OUT/warcs" --output-path "$OUT/corpus"
+
+python "$DEMO/2_run_fuzzy_dedup.py" \
+  --input-path "$OUT/corpus" --cache-dir "$OUT/cache" --output-dir "$OUT/fuzzy_ids"
+
+python "$DEMO/3_build_pair_dataset.py" \
+  --input-path "$OUT/corpus" --cache-dir "$OUT/cache" \
+  --fuzzy-output-dir "$OUT/fuzzy_ids" --output-path "$OUT/pairs"
+```
+
+[Step 1](1_data_prep.py) uses `CommonCrawlDownloadExtractStage`. [Step 2](2_run_fuzzy_dedup.py) runs `FuzzyDeduplicationWorkflow(perform_removal=False)` so the original documents remain available. [Step 3](3_build_pair_dataset.py) joins the text to the group labels and uses Ray Data to write JSON Lines in parallel. Ray uses the `.json` extension for these files. The default `--pairs-per-file` targets 256 pairs per file, independently of the judge batch size. Use `"$OUT/pairs"` as the input to Step 4.
+
+| Step 3 `--pair-strategy` | Pairs to audit | `expected_duplicate` |
+| --- | --- | --- |
+| `keeper_removed` (default) | Keeper and each removal candidate in its group | `true` |
+| `all_pairwise` | All pairs within each group, sampling up to 50 pairs for groups larger than 200 | `true` |
+| `cross_group_sample` | Documents from different groups to check for missed duplicates | `false` |
+
+## Serve the model locally
+
+To have Curator start Dynamo, install the `inference_server` extra and omit `--endpoint`. The [config](judge_config/fuzzy_pair_judge.yaml) uses `Qwen/Qwen3.8-27B-FP8`, FP8 quantization and `max_model_len: 131072` for both full documents and their evidence. Adjust `num_replicas` and `tensor_parallel_size` for your GPUs. The defaults use eight replicas on one GPU each.
+
+## Run on a Ray cluster
+
+For a distributed job, make the tutorial importable on each worker and use a reachable endpoint.
+
+```bash
+ray job submit --address "$RAY_API_SERVER_ADDRESS" --working-dir tutorials/eval/dedup -- \
+  python 4_run_llm_judge.py --endpoint "$JUDGE_ENDPOINT" --input-path /shared/pairs --output-path /shared/judgments
+```
