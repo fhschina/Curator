@@ -22,23 +22,11 @@ import numpy as np
 import pyarrow as pa
 import ray
 import ray.data
+from pair_fields import PAIR_COLUMNS
 
 from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 
 _DOCUMENT_COLUMNS = [CURATOR_DEDUP_ID_STR, "url", "text"]
-PAIR_COLUMNS = [
-    "pair_type",
-    "expected_duplicate",
-    "group_id_a",
-    "group_id_b",
-    "id_a",
-    "id_b",
-    "doc_id_a",
-    "doc_id_b",
-    "text_a",
-    "text_b",
-    "pair_id",
-]
 
 
 def _lookup(values: np.ndarray, sorted_keys: np.ndarray, sorted_payload: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

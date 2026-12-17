@@ -1,3 +1,5 @@
+# Set model and inference settings for your endpoint here.
+# Keep the rubric and pair templates beside this file when adapting the task.
 models:
   - alias: judge
     model: Qwen/Qwen3.8-27B-FP8
@@ -34,28 +36,9 @@ inference_server:
   health_check_timeout_s: 3600
 
 execution:
-  stages:
-    # Ray Data can fuse both display orders into one pool with the same limit.
-    - name: ab
-      num_workers: 8
-    - name: ba
-      num_workers: 8
+  # Both display orders use the same worker limit and can share a fused Ray Data pool.
+  num_workers: 8
 
 # Changing this namespace changes the per-pair seeds for existing evaluations.
 seed_namespace: content-retention
-excerpt_guide: |
-
-  Cross-check these short original excerpts against their retrieved opposite
-  passages and both full documents. Retrieval uses surface wording. A nearby
-  quote can show a contrast, and a missing quote does not establish a loss.
-  Read the original heading and identify the operation or rule the value
-  actually controls. Compare the relevant subject, constraint and outcome.
-
-  A part's package dimensions are ordinary catalog fields; an explicit
-  size requirement on a port can change which equipment connects. For the
-  same offered service, an optional message, occasion category or date
-  chosen by the customer is an ordinary choice. An actual opening window,
-  effective cutoff or binding prerequisite changes when or how the service
-  is available. Infer no restriction from a title or generic form control.
-  Use the original parent span ID if citing an excerpt. Continue evaluating
-  the full originals separately for independent substantive prose.
+seed_round: 1

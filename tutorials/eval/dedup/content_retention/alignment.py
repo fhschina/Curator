@@ -12,130 +12,48 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Align a pair once, select its rubric, and locate passages in the original text."""
+"""Align a pair once and locate passages in the original text."""
 
 import re
-from collections import Counter
 from collections.abc import Iterator
 from difflib import SequenceMatcher
-from itertools import pairwise
-from typing import NamedTuple
 
-_PRICE = re.compile(r"(?i)(?:[$€£¥]\s*\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*(?:USD|CAD|EUR|GBP|AUD))")
-_ITEM_CODE = re.compile(r"(?i)SKU\s*:\s*[A-Z0-9][A-Z0-9._/-]{1,40}")
-_SHOP_CONTROLS = {
-    "choose variants",
-    "select title",
-    "default title",
-    "quantity",
-    "add to cart",
-    "free shipping",
-    "fast delivery",
-}
 _SENTENCE_END = re.compile(r"(?<=[.!?。\uff01\uff1f])\s+|[。\uff01\uff1f]")
 MIN_SPAN_CHUNK = 350
 MAX_SPAN_CHARS = 700
 MAX_PARAGRAPH_GAP = 3
 MAX_ROW_CHARS = 80
 MAX_LABEL_CHARS = 85
-MIN_PROSE_LETTERS = 26
-MAX_CATALOG_HEADING = 120
-MIN_REPEATED_TITLES = 2
-MIN_DISTINCT_PROSE_LINES = 2
-
-
 MAX_ANCHOR_CHARS = 160
 
 
-class DocumentLines(NamedTuple):
-    lines: list[str]
-    offsets: list[int]
-
-    @classmethod
-    def from_text(cls, text: str) -> "DocumentLines":
-        lines, offsets = [], []
-        offset = 0
-        for raw in text.splitlines(keepends=True):
-            if line := raw.strip():
-                lines.append(line)
-                offsets.append(offset)
-            offset += len(raw)
-        return cls(lines, [*offsets, len(text)])
+def _lines(text: str) -> tuple[list[str], list[int]]:
+    lines, offsets = [], []
+    offset = 0
+    for raw in text.splitlines(keepends=True):
+        if line := raw.strip():
+            lines.append(line)
+            offsets.append(offset)
+        offset += len(raw)
+    return lines, [*offsets, len(text)]
 
 
-class LineAlignment(NamedTuple):
-    left: DocumentLines
-    right: DocumentLines
-    operations: list[tuple]
-
-    @classmethod
-    def from_pair(cls, text_a: str, text_b: str) -> "LineAlignment":
-        a, b = DocumentLines.from_text(text_a), DocumentLines.from_text(text_b)
-        # Choose a stable direction for repeated-line ties, including when the input pair is reversed.
-        swap = a.lines > b.lines
-        left, right = (b, a) if swap else (a, b)
-        aligned = cls(left, right, SequenceMatcher(None, left.lines, right.lines, autojunk=False).get_opcodes())
-        return aligned.reversed() if swap else aligned
-
-    def reversed(self) -> "LineAlignment":
-        tags = {"replace": "replace", "equal": "equal", "insert": "delete", "delete": "insert"}
-        return LineAlignment(
-            self.right, self.left, [(tags[tag], b0, b1, a0, a1) for tag, a0, a1, b0, b1 in self.operations]
-        )
+def reverse_operations(operations: list[tuple]) -> list[tuple]:
+    tags = {"replace": "replace", "equal": "equal", "insert": "delete", "delete": "insert"}
+    return [(tags[tag], b0, b1, a0, a1) for tag, a0, a1, b0, b1 in operations]
 
 
-def _one_local_change(operations: list[tuple]) -> bool:
-    changes = [(i1 - i0, j1 - j0) for op, i0, i1, j0, j1 in operations if op != "equal"]
-    return len(changes) == 1 and max(changes[0]) == 1 and any(op[0] == "equal" for op in operations)
-
-
-def _catalog_form(lines: list[str], differences: list[int]) -> bool:
-    changed = [lines[index] for index in differences]
-    if not any(_PRICE.fullmatch(line) for line in changed):
-        return False
-    title_mentions = Counter(
-        headline
-        for headline, price in pairwise(lines)
-        if len(headline) <= MAX_CATALOG_HEADING
-        and not headline.endswith((".", "!", "?", ":"))
-        and _PRICE.fullmatch(price)
-    )
-    return all(
-        _PRICE.fullmatch(line)
-        or _ITEM_CODE.fullmatch(line)
-        or line.casefold() in _SHOP_CONTROLS
-        or title_mentions[line] >= MIN_REPEATED_TITLES
-        for line in changed
-    )
-
-
-def profile_for(alignment: LineAlignment) -> str:
-    a, b = alignment.left.lines, alignment.right.lines
-    if _one_local_change(alignment.operations):
-        if len(a) != len(b):
-            return "catalog_form"
-        return "single_local_edit"
-    shapes = []
-    for source, align in ((a, alignment.operations), (b, alignment.reversed().operations)):
-        if not any(op[0] == "equal" for op in align):
-            return "general"
-        indexes = [index for op, start, end, _, _ in align if op != "equal" for index in range(start, end)]
-        if _catalog_form(source, indexes):
-            return "catalog_form"
-        shapes.append(
-            sum(
-                source[index].endswith((".", "!", "?", "。", "\uff01", "\uff1f"))
-                and sum(ch.isalpha() for ch in source[index]) >= MIN_PROSE_LETTERS
-                for index in indexes
-            )
-        )
-    if min(shapes) >= 1 and max(shapes) >= MIN_DISTINCT_PROSE_LINES:
-        return "separate_prose_passages"
-    return "general"
+def align_lines(text_a: str, text_b: str) -> tuple[tuple, tuple, list[tuple]]:
+    a, b = _lines(text_a), _lines(text_b)
+    # Choose a stable direction for repeated-line ties, including when the input pair is reversed.
+    swap = a[0] > b[0]
+    left, right = (b, a) if swap else (a, b)
+    operations = SequenceMatcher(None, left[0], right[0], autojunk=False).get_opcodes()
+    return a, b, reverse_operations(operations) if swap else operations
 
 
 def _changed_passages(text_a: str, text_b: str) -> dict[str, list[dict]]:
-    """Return original character spans for nonmatching lines in each document."""
+    """Find new text. Moved or repeated lines affect alignment but add no new wording."""
     lines = [text.splitlines(keepends=True) for text in (text_a, text_b)]
     result = {}
     for side, text, source, opposite in (("a", text_a, lines[0], lines[1]), ("b", text_b, lines[1], lines[0])):
@@ -200,17 +118,18 @@ def cited_spans(item: dict, keep_label_with_rows: bool) -> dict:
         text = item[f"text_{side}"]
         ranges = _display_ranges(text, differences[f"spans_{side}"], keep_label_with_rows)
         citations = [
-            {"id": f"{side.upper()}{index}", "start": begin, "end": end, "text": text[begin:end]}
+            {"id": f"{side.upper()}{index}", "side": side, "start": begin, "end": end, "text": text[begin:end]}
             for index, (begin, end) in enumerate(ranges, 1)
         ]
         result[f"spans_{side}"] = citations
     return result
 
 
-def aligned_groups(alignment: LineAlignment, spans_a: list[dict], spans_b: list[dict]) -> list[dict]:
-    a, a_offsets = alignment.left
-    b_offsets = alignment.right.offsets
-    operations = alignment.operations
+def aligned_groups(
+    left_lines: tuple, right_lines: tuple, operations: list[tuple], spans_a: list[dict], spans_b: list[dict]
+) -> list[dict]:
+    a, a_offsets = left_lines
+    _, b_offsets = right_lines
     unused = {"a": iter(spans_a), "b": iter(spans_b)}
     current = {side: next(items, None) for side, items in unused.items()}
 

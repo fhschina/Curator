@@ -24,8 +24,6 @@ from loguru import logger
 
 from nemo_curator.stages.text.io.reader.jsonl import JsonlReaderStage
 from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
-from nemo_curator.stages.text.io.writer import JsonlWriter
-from nemo_curator.tasks import DocumentBatch
 from nemo_curator.utils.file_utils import get_all_file_paths_under
 
 RETENTION_COLUMN = "retention_decision"
@@ -37,15 +35,14 @@ _DISAGREEMENT_COLUMNS = [
     "verdict",
     "doc_id_a",
     "doc_id_b",
-    "truncated",
     RETENTION_COLUMN,
 ]
 
 
 def _verdict(pair_type: str, decision: dict) -> str:
-    directions = {decision.get("a_can_replace_b")}
+    directions = {decision["a_can_replace_b"]}
     if pair_type != "keeper_removed":
-        directions.add(decision.get("b_can_replace_a"))
+        directions.add(decision["b_can_replace_a"])
     if "yes" in directions:
         return "duplicate"
     if directions == {"no"}:
@@ -55,11 +52,27 @@ def _verdict(pair_type: str, decision: dict) -> str:
 
 def annotate(df: pd.DataFrame) -> pd.DataFrame:
     """Compare each retention decision with the fuzzy-dedup label from Step 3."""
+    required = {"pair_id", "pair_type", "expected_duplicate", "doc_id_a", "doc_id_b", RETENTION_COLUMN}
+    if missing := sorted(required.difference(df.columns)):
+        msg = f"Missing columns {missing}. Point --judge-output-path at the judged pairs from Step 4."
+        raise ValueError(msg)
+    decisions = df[RETENTION_COLUMN]
+    for pair_id, row in zip(df["pair_id"], decisions, strict=True):
+        if not (
+            isinstance(row, dict)
+            and isinstance(row.get("missing_text"), bool)
+            and all(
+                row.get(key) in ("yes", "no", "order_inconsistent", "unresolved")
+                for key in ("a_can_replace_b", "b_can_replace_a")
+            )
+        ):
+            msg = f"Invalid retention_decision for pair {pair_id!r}. Expected both directions and missing_text from Step 4."
+            raise ValueError(msg)
+
     df = df.copy()
-    decisions = df[RETENTION_COLUMN].map(lambda row: row if isinstance(row, dict) else {})
     df["verdict"] = [_verdict(kind, row) for kind, row in zip(df["pair_type"], decisions, strict=True)]
-    df["truncated"] = decisions.map(lambda row: row.get("source_truncated") is True)
-    df["needs_review"] = df["truncated"] | df["verdict"].isin(["unresolved", "order_inconsistent"])
+    df["missing_text"] = decisions.map(lambda row: row["missing_text"])
+    df["needs_review"] = df["missing_text"] | df["verdict"].isin(["unresolved", "order_inconsistent"])
     duplicate_expected = df["expected_duplicate"].astype(bool)
     df["is_disagreement"] = ~df["needs_review"] & (duplicate_expected != df["verdict"].eq("duplicate"))
     return df
@@ -73,7 +86,7 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
         total = len(group)
         num_for_review = int(group["needs_review"].sum())
         num_decided = total - num_for_review
-        verdicts = group.loc[~group["truncated"], "verdict"].value_counts()
+        verdicts = group.loc[~group["missing_text"], "verdict"].value_counts()
         expected = bool(group["expected_duplicate"].iloc[0])
         disagreement_label = "judge_says_not_duplicate_rate" if expected else "judge_says_duplicate_rate"
         num_disagreements = int(group["is_disagreement"].sum())
@@ -82,7 +95,7 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
                 "pair_type": pair_type,
                 "num_pairs": total,
                 "expected_duplicate": expected,
-                "num_truncated": int(group["truncated"].sum()),
+                "num_missing_text": int(group["missing_text"].sum()),
                 **{f"decision_{k}": int(verdicts.get(k, 0)) for k in _VERDICTS},
                 "num_for_review": num_for_review,
                 "review_rate": num_for_review / total,
@@ -107,6 +120,7 @@ def main() -> None:
 
     files = get_all_file_paths_under(args.judge_output_path, keep_extensions=".jsonl")
     if files:
+        # Pandas reads long JSON lines containing both full texts and nested evidence without Arrow block limits.
         df = JsonlReaderStage().read_data(files, read_kwargs={"engine": "pandas"})
     elif files := get_all_file_paths_under(args.judge_output_path, keep_extensions=".parquet"):
         df = ParquetReaderStage().read_data(files)
@@ -118,10 +132,11 @@ def main() -> None:
     print(summarize(df).to_string(index=False))
     logger.info("Inspect the evidence for disagreements before drawing conclusions about deduplication accuracy.")
     if args.disagreements_output:
-        disagreements = df[df["is_disagreement"]]
-        writer = JsonlWriter(path=str(Path(args.disagreements_output).parent), fields=_DISAGREEMENT_COLUMNS)
-        writer.write_data(DocumentBatch(dataset_name="disagreements", data=disagreements), args.disagreements_output)
-        logger.info(f"Wrote {len(disagreements)} disagreeing pairs to {args.disagreements_output}")
+        path = Path(args.disagreements_output)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        disagreements = df.loc[df["is_disagreement"], _DISAGREEMENT_COLUMNS]
+        disagreements.to_json(path, orient="records", lines=True, force_ascii=False)
+        logger.info(f"Wrote {len(disagreements)} disagreeing pairs to {path}")
 
 
 if __name__ == "__main__":

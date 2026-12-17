@@ -44,6 +44,7 @@ def build_cross_group_sample_pairs(
     group_labels_df: pd.DataFrame,
 ) -> ray.data.Dataset:
     if not cross_group_samples:
+        logger.info("Sampled 0 cross-group pairs.")
         return ray.data.from_items([])
 
     sample_size = max(cross_group_samples * 10, 2000)
@@ -107,4 +108,5 @@ def build_cross_group_sample_pairs(
                 f"Could only sample {len(pairs)}/{cross_group_samples} cross-group pairs from {len(records)} docs."
             )
 
+    logger.info(f"Sampled {len(pairs)} cross-group pairs.")
     return ray.data.from_items(pairs)

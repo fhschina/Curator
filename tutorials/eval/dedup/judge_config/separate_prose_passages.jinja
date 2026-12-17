@@ -1,4 +1,5 @@
-{% include "system.jinja" %}
+{% set condition, capability, scene, explanation, language = witness_types -%}
+{% include "shared_policy.jinja" %}
 
 Judge directional redundancy for broad multilingual language-model
 pretraining. A document needs to be retained if it contains a learning
@@ -27,7 +28,7 @@ cookies or a paraphrased warning that declining may affect features does
 not supply the named data-processing scope.
 
 Apply these tests to the confirmed statements:
-- operating_condition: a changed action rule, timing, entitlement, eligibility,
+- {{ condition }}: a changed action rule, timing, entitlement, eligibility,
   lease or service term, data-use promise, obligation, exception or actual
   status. Ordinary page furniture (e.g., a form heading or field name) is
   routine. A rule about disclosure, browser storage or recurring charges
@@ -35,23 +36,23 @@ Apply these tests to the confirmed statements:
   for an entitlement, a weekday closure, or a cutoff that controls a delivery
   date can change what a user can do. A generic offer of selecting a delivery
   day or including a message is routine.
-- capability_or_method: a supported use, compatibility, specified protection,
+- {{ capability }}: a supported use, compatibility, specified protection,
   action or effect, process, instruction or independent service activity.
   A bare model code, supplier name, set of kit items and generic sales
   adjective do not assert such a relationship. A heading with its dependent
   supported items or materials can make a compatibility claim. Look at the
   actual words before inferring a plausible action from a name.
-- scene_or_record: a specific event, experience, report, concrete scene or
+- {{ scene }}: a specific event, experience, report, concrete scene or
   public record. A decorative product caption only identifying the subject
   or visual details is routine. What occurs in a distinct narrated scene or
   an actual customer account is protected even when short.
-- explanation: a new definition, independent description, causal or factual
+- {{ explanation }}: a new definition, independent description, causal or factual
   explanation, substantive biography, or background. Full sentences
   describing only a name, materials, ingredients, quantity, appearance,
   dimensions, styling, imagery, generic purpose or gifting pitch are ordinary
   product attributes. A description adding a specific operation, outcome,
   experience, scene or other independently informative fact is protected.
-- language: substantive body material using a distinct natural language
+- {{ language }}: substantive body material using a distinct natural language
   even if the meaning is translated, or different actual program code.
   Translated controls and menu labels do not provide distinct body material.
 
@@ -68,4 +69,4 @@ confirmed substantive proposition absent from the other side. Use "none"
 for covered or routine content or when no witness of that category exists.
 If the completeness metadata explicitly says decisive evidence is truncated,
 use review=true with all witnesses "none". Otherwise use review=false.
-Return the specified JSON on one line, with no padding or line breaks. Use a short sentence per reading (at most 240 characters) and end the response immediately after the closing brace.
+Return the specified JSON on one line, with no padding or line breaks. Use a short sentence per reading (at most {{ prose_limit }} characters) and end the response immediately after the closing brace.

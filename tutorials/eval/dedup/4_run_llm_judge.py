@@ -21,9 +21,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import yaml
-from build_pairs.utils import PAIR_COLUMNS
-from content_retention.prepare_evidence import load_rubrics
-from content_retention.routed import combine_orders, judge_column, prepare_orders
+from content_retention.judging import judge_column, reconcile_orders
+from content_retention.prepare_evidence import load_prompts, prepare_orders
+from pair_fields import PAIR_COLUMNS
 
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.core.client import RayClient
@@ -34,8 +34,8 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
 from nemo_curator.stages.text.io.reader import JsonlReader
 from nemo_curator.stages.text.io.writer import JsonlWriter, ParquetWriter
+from nemo_curator.stages.text.modifiers import Modify
 from nemo_curator.stages.text.modules import AddId
-from nemo_curator.utils.file_utils import infer_dataset_name_from_path
 
 CONFIG_DIR = Path(__file__).resolve().parent / "judge_config"
 
@@ -59,7 +59,7 @@ def local_server(config: dict) -> InferenceServer:
         models=[
             DynamoVLLMModelConfig(
                 model_identifier=model["model"],
-                model_name=model.get("served_model_name", model["model"]),
+                model_name=model.get("served_model_name"),
                 **model["dynamo_model"],
             )
         ],
@@ -68,49 +68,55 @@ def local_server(config: dict) -> InferenceServer:
     )
 
 
-def judge_stage(config_path: Path, endpoint: str, model: dict, stage: dict, rubrics: dict) -> DataDesignerStage:
+def judge_stage(config_path: Path, endpoint: str, config: dict, order: str, system: dict) -> DataDesignerStage:
     """Bind one display order to a Data Designer column with a per-pair schema and seed."""
-    order = stage["name"]
+    model = config["models"][0]
     builder, providers = build_config_builder(config_path, endpoint=endpoint, models=[model], judges=[])
-    builder.add_column(judge_column(model["alias"], order, rubrics))
+    builder.add_column(judge_column(model["alias"], order, system))
     return DataDesignerStage(
         config_builder=builder,
         model_providers=providers,
         keep_failed_rows=True,
         row_id_column="pair_row_id",
-    ).with_(name=f"ndd_{order}", runtime_env=stage.get("runtime_env"), num_workers=stage.get("num_workers"))
+    ).with_(name=f"ndd_{order}", num_workers=config["execution"]["num_workers"])
 
 
 def main() -> None:
     args = _parse_args()
-    reader = JsonlReader(file_paths=args.input_path, files_per_partition=1)
     config = yaml.safe_load(args.judge_config.read_text(encoding="utf-8"))
-    model = config["models"][0]
-    stages = config["execution"]["stages"]
-    if sorted(stage["name"] for stage in stages) != ["ab", "ba"]:
-        msg = "Pair reconciliation requires exactly one 'ab' and one 'ba' stage in execution.stages."
+    try:
+        namespace = config["seed_namespace"]
+        seed_round = config["seed_round"]
+    except KeyError as exc:
+        msg = f"Missing {exc.args[0]} in {args.judge_config}"
+        raise ValueError(msg) from exc
+    if isinstance(seed_round, bool) or not isinstance(seed_round, int) or seed_round < 1:
+        msg = "seed_round must be a positive integer"
         raise ValueError(msg)
-    rubrics = load_rubrics(CONFIG_DIR)
-    prepare = prepare_orders(
-        rubrics=rubrics,
-        excerpt_guide=config["excerpt_guide"],
-        seed_namespace=config["seed_namespace"],
-        seed_round=config.get("seed_round", 1),
-    )
+    prompts = load_prompts(args.judge_config.parent)
+
+    def prepare_evidence(**pair: object) -> dict:
+        return prepare_orders(pair, prompts, namespace, seed_round)
+
     service = nullcontext() if args.endpoint else local_server(config)
     writer = JsonlWriter if args.output_format == "jsonl" else ParquetWriter
-    dataset = infer_dataset_name_from_path(args.input_path, path_kind="directory")
 
     with RayClient(ray_temp_dir=args.ray_temp_dir), service as server:
         endpoint = args.endpoint or server.endpoint
         pipeline = Pipeline(
             name="content_retention",
             stages=[
-                reader,
+                JsonlReader(file_paths=args.input_path, files_per_partition=1),
                 AddId(id_field="pair_row_id"),
-                prepare,
-                *(judge_stage(args.judge_config, endpoint, model, stage, rubrics) for stage in stages),
-                combine_orders(dataset, rubrics),
+                # Modify selects the full writer input before either model runs on the batch.
+                Modify(modifier_fn=prepare_evidence, input_fields=[PAIR_COLUMNS], output_fields="orders"),
+                judge_stage(args.judge_config, endpoint, config, "ab", prompts["system"]),
+                judge_stage(args.judge_config, endpoint, config, "ba", prompts["system"]),
+                Modify(
+                    modifier_fn=reconcile_orders,
+                    input_fields=[["text_a", "text_b", "orders", "ab", "ba"]],
+                    output_fields="retention_decision",
+                ),
                 writer(path=args.output_path, fields=[*PAIR_COLUMNS, "retention_decision"]),
             ],
         )

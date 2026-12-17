@@ -120,6 +120,8 @@ def _parse_args() -> argparse.Namespace:
     )
 
     args = parser.parse_args()
+    if args.url_field == "text":
+        parser.error("--url-field cannot be 'text', which is reserved for the document body")
     if args.pairs_per_file < 1:
         parser.error("--pairs-per-file must be positive")
     return args
@@ -137,7 +139,7 @@ def main() -> None:
         corpus_dir = _reassign_ids(args, cache_dir)
         paired_ds = _build_pairs(args, cache_dir, corpus_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        # With min_rows_per_file unset, Ray can fuse the write and recombine the repartitioned blocks.
+        # Ray can fuse the write and merge blocks. min_rows_per_file=1 keeps each block as one judge batch.
         paired_ds.repartition(target_num_rows_per_block=args.pairs_per_file, strict=True).write_json(
             str(output_dir), min_rows_per_file=1, force_ascii=False
         )
@@ -185,11 +187,7 @@ def _reassign_ids(args: argparse.Namespace, cache_dir: Path) -> Path:
         )
 
         if fields != ["text", "url"]:
-            # Modify writes columns in sequence. Preserve the URL if writing "text" would overwrite it.
-            if args.url_field == "text":
-                url_copy = "original_url" if args.text_field != "original_url" else "source_url"
-                reassign_pipeline_stages.append(Modify(modifier_fn=copy, input_fields="text", output_fields=url_copy))
-                fields = [args.text_field, url_copy]
+            # Copy into the standard names. ParquetWriter selects only these columns and the ID.
             reassign_pipeline_stages.append(
                 Modify(modifier_fn=[copy, copy], input_fields=fields, output_fields=["text", "url"])
             )
