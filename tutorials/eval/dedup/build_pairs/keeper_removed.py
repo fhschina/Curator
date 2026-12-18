@@ -41,7 +41,6 @@ def build_keeper_removed_pairs(
     removed_ids: np.ndarray,
     label_groups: np.ndarray,
     corpus_dir: Path,
-    counter: ray.actor.ActorHandle,
 ) -> ray.data.Dataset:
     # Keepers are the grouped docs not marked for removal, sorted by group id.
     is_removed, _ = _lookup(label_ids, removed_ids, removed_ids)
@@ -88,9 +87,7 @@ def build_keeper_removed_pairs(
             pc.cast(doc_b[CURATOR_DEDUP_ID_STR], pa.string()),
             pa.scalar("-"),
         )
-        pairs = _pairs_table(doc_a, doc_b, group_ids, pair_ids, pair_type="keeper_removed")
-        counter.add.remote(pairs.num_rows)
-        return pairs
+        return _pairs_table(doc_a, doc_b, group_ids, pair_ids, pair_type="keeper_removed")
 
     # Without batch_size each task receives a whole input block and expands it into pairs in one go.
     return ray.data.read_parquet(str(corpus_dir), columns=_DOCUMENT_COLUMNS).map_batches(

@@ -35,12 +35,11 @@ from nemo_curator.stages.deduplication.fuzzy.utils import CURATOR_FUZZY_DUPLICAT
 from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 
 
-def build_all_pairwise_pairs(  # noqa: PLR0913
+def build_all_pairwise_pairs(
     label_groups: np.ndarray,
     max_group_size: int,
     oversized_group_pairs: int,
     label_ids: np.ndarray,
-    counter: ray.actor.ActorHandle,
     corpus_dir: Path,
 ) -> ray.data.Dataset:
     # Drop groups that cannot yield pairs before the shuffle so their text is never moved.
@@ -68,15 +67,13 @@ def build_all_pairwise_pairs(  # noqa: PLR0913
         pair_ids = pc.binary_join_element_wise(
             pa.scalar(f"all_pairwise-{group_id}"), pc.utf8_lpad(index, 4, "0"), pa.scalar("-")
         )
-        pairs = _pairs_table(
+        return _pairs_table(
             group.take(pa.array(first)),
             group.take(pa.array(second)),
             np.full(len(first), group_id, dtype=np.int64),
             pair_ids,
             pair_type="all_pairwise",
         )
-        counter.add.remote(pairs.num_rows)
-        return pairs
 
     tagged_ds = ray.data.read_parquet(str(corpus_dir), columns=_DOCUMENT_COLUMNS).map_batches(
         tag_group_id, batch_format="pyarrow"
@@ -93,17 +90,12 @@ def build_oversized_group_pairs(  # noqa: PLR0913
     seed: int,
     oversized_group_pairs: int,
     corpus_dir: Path,
-    output_dir: Path,
-) -> int:
+) -> ray.data.Dataset | None:
     # Draw up to --oversized-group-pairs random distinct pairs from every group larger than --max-group-size.
-    if label_ids.max() >= 1 << 31:
-        msg = "Document ids must be below 2**31 to deduplicate sampled pairs."
-        raise ValueError(msg)
-
     group_order = np.argsort(label_groups, kind="stable")
     members, member_groups = label_ids[group_order], label_groups[group_order]
     sampled_groups, starts, sizes = np.unique(member_groups, return_index=True, return_counts=True)
-    oversized = sizes > max_group_size
+    oversized = (sizes > max_group_size) & (sizes > 1)
     sampled_groups, starts, sizes = sampled_groups[oversized], starts[oversized], sizes[oversized]
 
     rng = np.random.default_rng(seed)
@@ -116,7 +108,7 @@ def build_oversized_group_pairs(  # noqa: PLR0913
 
     member_a, member_b = members[start + first], members[start + second]
     low, high = np.minimum(member_a, member_b), np.maximum(member_a, member_b)
-    _, unique_rows = np.unique((low << 32) | high, return_index=True)
+    _, unique_rows = np.unique(np.column_stack((low, high)), axis=0, return_index=True)
     unique_rows.sort()
     id_a, id_b, groups = low[unique_rows], high[unique_rows], group[unique_rows]
 
@@ -141,7 +133,6 @@ def build_oversized_group_pairs(  # noqa: PLR0913
             pair_ids,
             pair_type="all_pairwise",
         )
-        ray.data.from_arrow(oversized_pairs).write_json(str(output_dir))
-        return oversized_pairs.num_rows
+        return ray.data.from_arrow(oversized_pairs)
 
-    return 0
+    return None
