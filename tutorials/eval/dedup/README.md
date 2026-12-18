@@ -32,7 +32,7 @@ To try your own pairs, point `--input-path` at a directory of JSONL files with t
 
 ## Follow the pair through Curator
 
-[Step 4](4_run_llm_judge.py) builds a single `Pipeline` from Curator stages. The pair stays on one row throughout.
+[Step 4](4_run_llm_judge.py) calls Curator's [`build_pipeline()`](../../../nemo_curator/eval/llm_judge/workflow.py) to create one pipeline. The pair stays on one row throughout. Use `preprocessing_stages` to prepare both displays, `judge_stages` to run them and `postprocessing_stages` to reconcile the answers.
 
 | Stage | What it does for the two notices |
 | --- | --- |
@@ -66,7 +66,9 @@ To add a rubric, use the same name for its `.jinja` file, its key in `RUBRICS` a
 
 The intermediate `orders` dictionary groups both prompts and their citation lists with the pair's seed and rubric. The number of passages varies by pair. Nested lists keep one row per pair without a column for every possible citation.
 
-The writer saves the input fields and `retention_decision`. Read the two replacement directions, `seed` and `source_profile` from that object. Each display has one `judgment`. For example, `ba.judgment.a.evidence` describes the original B because it appeared first. Each cited item includes the quote and its zero-based character offsets, with `end` excluded. Roles without a citation have `span_id: none` and null quote and offset fields. A missing or invalid answer has a null judgment and an explanation in `audit_errors`.
+Step 4 sets `output_fields=[*PAIR_COLUMNS, "retention_decision"]` so the writer saves only the original pair fields and the final decision. The prompts and raw responses stay available until reconciliation. Omitting `output_fields` writes every column.
+
+Read the two replacement directions, `seed` and `source_profile` from that object. Each display has one `judgment`. For example, `ba.judgment.a.evidence` describes the original B because it appeared first. Each cited item includes the quote and its zero-based character offsets, with `end` excluded. Roles without a citation have `span_id: none` and null quote and offset fields. A missing or invalid answer has a null judgment and an explanation in `audit_errors`.
 
 The judge uses `acompletion()` to check `finish_reason`. A reply cut short by a token limit can still be valid JSON. Step 4 treats any finish reason other than `stop` as unresolved. In Data Designer 1.0.1, `agenerate()` omits this field, and `acompletion()` expects messages with `to_dict()` and `replay_data`. [`TextMessage`](content_retention/judging.py) supplies both for plain text without importing Data Designer's internal message class.
 

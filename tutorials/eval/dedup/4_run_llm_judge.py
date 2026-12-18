@@ -29,11 +29,7 @@ from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.core.client import RayClient
 from nemo_curator.core.constants import DEFAULT_RAY_TEMP_DIR
 from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig, InferenceServer
-from nemo_curator.eval.llm_judge.workflow import build_config_builder
-from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.synthetic.nemo_data_designer import DataDesignerStage
-from nemo_curator.stages.text.io.reader import JsonlReader
-from nemo_curator.stages.text.io.writer import JsonlWriter, ParquetWriter
+from nemo_curator.eval.llm_judge.workflow import build_config_builder, build_pipeline
 from nemo_curator.stages.text.modifiers import Modify
 from nemo_curator.stages.text.modules import AddId
 
@@ -68,19 +64,6 @@ def local_server(config: dict) -> InferenceServer:
     )
 
 
-def judge_stage(config_path: Path, endpoint: str, config: dict, order: str, system: dict) -> DataDesignerStage:
-    """Bind one display order to a Data Designer column with a per-pair schema and seed."""
-    model = config["models"][0]
-    builder, providers = build_config_builder(config_path, endpoint=endpoint, models=[model], judges=[])
-    builder.add_column(judge_column(model["alias"], order, system))
-    return DataDesignerStage(
-        config_builder=builder,
-        model_providers=providers,
-        keep_failed_rows=True,
-        row_id_column="pair_row_id",
-    ).with_(name=f"ndd_{order}", num_workers=config["execution"]["num_workers"])
-
-
 def main() -> None:
     args = _parse_args()
     config = yaml.safe_load(args.judge_config.read_text(encoding="utf-8"))
@@ -99,25 +82,39 @@ def main() -> None:
         return prepare_orders(pair, prompts, namespace, seed_round)
 
     service = nullcontext() if args.endpoint else local_server(config)
-    writer = JsonlWriter if args.output_format == "jsonl" else ParquetWriter
 
     with RayClient(ray_temp_dir=args.ray_temp_dir), service as server:
         endpoint = args.endpoint or server.endpoint
-        pipeline = Pipeline(
-            name="content_retention",
-            stages=[
-                JsonlReader(file_paths=args.input_path, files_per_partition=1),
+        model = config["models"][0]
+        num_workers = config["execution"]["num_workers"]
+        judge_stages = []
+        for order in ("ab", "ba"):
+            builder, providers = build_config_builder(args.judge_config, endpoint=endpoint, models=[model], judges=[])
+            builder.add_column(judge_column(model["alias"], order, prompts["system"]))
+            # Each display uses the default runtime environment and has no score filters.
+            judge_stages.append((order, builder, providers, None, num_workers, []))
+
+        pipeline = build_pipeline(
+            input_path=args.input_path,
+            input_format="jsonl",
+            output_path=args.output_path,
+            output_format=args.output_format,
+            output_fields=[*PAIR_COLUMNS, "retention_decision"],
+            files_per_partition=1,
+            language_filter_stage=None,
+            keep_failed_rows=True,
+            row_id_column="pair_row_id",
+            preprocessing_stages=[
                 AddId(id_field="pair_row_id"),
-                # Modify selects the full writer input before either model runs on the batch.
                 Modify(modifier_fn=prepare_evidence, input_fields=[PAIR_COLUMNS], output_fields="orders"),
-                judge_stage(args.judge_config, endpoint, config, "ab", prompts["system"]),
-                judge_stage(args.judge_config, endpoint, config, "ba", prompts["system"]),
+            ],
+            judge_stages=judge_stages,
+            postprocessing_stages=[
                 Modify(
                     modifier_fn=reconcile_orders,
                     input_fields=[["text_a", "text_b", "orders", "ab", "ba"]],
                     output_fields="retention_decision",
                 ),
-                writer(path=args.output_path, fields=[*PAIR_COLUMNS, "retention_decision"]),
             ],
         )
         pipeline.run(executor=RayDataExecutor(), checkpoint_path=args.checkpoint_path)
