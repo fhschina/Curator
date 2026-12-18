@@ -314,6 +314,7 @@ def build_pipeline(  # noqa: PLR0913
     run_config: dd.RunConfig | None = None,
     keep_failed_rows: bool = False,
     row_id_column: str | None = None,
+    output_fields: list[str] | None = None,
 ) -> Pipeline:
     """Build a streaming pipeline with an optional language gate, NDD stages, filters, and writer."""
     # TODO: Add an optional TokenLengthFilter stage before NDD stages so prompts
@@ -323,7 +324,8 @@ def build_pipeline(  # noqa: PLR0913
         if input_format == "jsonl"
         else ParquetReader(file_paths=input_path, files_per_partition=files_per_partition)
     )
-    writer = JsonlWriter(path=output_path) if output_format == "jsonl" else ParquetWriter(path=output_path)
+    writer_cls = JsonlWriter if output_format == "jsonl" else ParquetWriter
+    writer = writer_cls(path=output_path, fields=output_fields)
     processing_stages = []
     for stage_name, config_builder, model_providers, runtime_env, num_workers, stage_filters in judge_stages:
         processing_stages.append(
